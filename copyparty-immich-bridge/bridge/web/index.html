@@ -60,6 +60,9 @@
   .lk-chips button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
   .lk-job { padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
   .lk-job .progbar { margin-top: 4px; }
+  /* the health line: each part on its own line when the screen is narrow (an unbreakable line widened the whole page) */
+  .health { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0 0 10px; }
+  .health > span { min-width: 0; overflow-wrap: anywhere; }
   .lk-stages { font-size: 13px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
   .pill { font-size: 12px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); }
   .pill.imported { color: var(--ok); } .pill.duplicate { color: var(--muted); } .pill.failed { color: var(--bad); } .pill.skipped { color: var(--warn); }
@@ -169,7 +172,7 @@
         <h2>Imports</h2>
         <div id="pauseNote"></div>
         <div id="backoffNote"></div>
-        <div id="healthLine" class="muted" style="margin:0 0 10px"></div>
+        <div id="healthLine" class="muted health"></div>
         <div id="alertsAcct"></div>
         <div id="alertsAlbum"></div>
         <div class="strip" id="tiles"></div>
@@ -368,22 +371,6 @@
 </div>
 
 <script>
-// Folding/unfolding a phone or rotating it changes the screen width; Chrome on Android can keep the old zoom, so the
-// page looks cut off on the right. On a width change only (a pinch-zoom of your own keeps the width), briefly cap the
-// zoom at 1, which makes the browser fit the page to the new width, then allow zooming again.
-(function () {
-  var meta = document.querySelector('meta[name=viewport]'), base = meta ? meta.getAttribute('content') : '', w = window.innerWidth, t = 0;
-  function refit() {
-    if (!meta || Math.abs(window.innerWidth - w) < 2) { return; }
-    w = window.innerWidth;
-    meta.setAttribute('content', base + ', maximum-scale=1');
-    clearTimeout(t);
-    t = setTimeout(function () { meta.setAttribute('content', base); }, 400);
-  }
-  window.addEventListener('resize', refit);
-  window.addEventListener('orientationchange', function () { setTimeout(refit, 250); });
-  if (window.visualViewport) { window.visualViewport.addEventListener('resize', refit); }
-})();
 (function () {
   var $ = function (id) { return document.getElementById(id); };
   var token = '', cfg = null, draft = null, pollT = null, lastLogId = 0, logLines = [], tab = 'status';
@@ -541,7 +528,7 @@
     if (!b) { return; }
     x = x || {};
     var dot = function (ok, warn) { var d = el('span', {}, '\u25CF '); d.style.color = ok ? 'var(--ok)' : warn ? 'var(--warn)' : 'var(--bad)'; return d; };
-    var part = function (ok, warn, text, tip) { var s = el('span', { title: tip || '' }); s.appendChild(dot(ok, warn)); s.appendChild(document.createTextNode(text)); s.style.marginRight = '18px'; s.style.whiteSpace = 'nowrap'; box.appendChild(s); };
+    var part = function (ok, warn, text, tip) { var s = el('span', { title: tip || '' }); s.appendChild(dot(ok, warn)); s.appendChild(document.createTextNode(text)); box.appendChild(s); };
     var bits = [];
     if (b.load !== null && b.load !== undefined) { bits.push('server load ' + b.load.toFixed(1) + ' per CPU'); }
     if (b.ping_s !== null && b.ping_s !== undefined) { bits.push('answers in ' + b.ping_s.toFixed(1) + ' s'); }

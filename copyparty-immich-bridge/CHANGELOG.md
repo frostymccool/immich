@@ -3,6 +3,14 @@
 Versions are shown in the page header, `GET /healthz`, the start-up log line and the phone app's bridge tile
 (header also shows the installed commit).
 
+## 0.12.4 - the page fits narrow screens (the real cause)
+
+- The health line on the Status tab was built from parts with no place to break between them, so on a narrow screen
+  (a folded phone) it was one ~1000 px unbreakable line: the browser laid the whole page out that wide and zoomed,
+  which looked cut off and stayed that way after unfolding or rotating. The parts now wrap onto their own lines.
+  Found with a temporary on-phone readout (layout 990 px on a 554 px screen; the three health parts were the only
+  elements wider). The 0.12.3 zoom reset treated the symptom and is removed.
+
 ## 0.12.3 - the page fits again after folding, unfolding or rotating a phone
 
 - Chrome on Android could keep the old zoom when the screen width changed (opening a foldable, rotating), so the page
