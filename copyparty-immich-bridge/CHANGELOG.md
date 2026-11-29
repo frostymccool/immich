@@ -3,6 +3,11 @@
 Versions are shown in the page header, `GET /healthz`, the start-up log line and the phone app's bridge tile
 (header also shows the installed commit).
 
+## 0.12.6 - place card title for an unnamed spot
+
+- Fix locations: with an unnamed exact spot selected the title reads "<town> · exact spot" (not "Exact spot of your
+  photos"); a saved place shows its name, the town level the town.
+
 ## 0.12.5 - a phone outranks a camera set by hand
 
 - A DSLR/mirrorless/compact camera (Canon, Nikon, Sony Alpha, Fujifilm, Olympus/OM, Panasonic, Pentax/Ricoh, Leica,

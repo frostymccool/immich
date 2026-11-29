@@ -1102,7 +1102,8 @@
       var zoneLine = el('div', { style: 'margin-top:6px' }), ba = el('div');
       function showLevel() {
         var lv = levels.length ? levels[pick] : null;
-        nmText.textContent = (lv && lv.label ? lv.label : g.label) + ' ';  // the title says what "Use this place" will set
+        // the title says what "Use this place" will set: a saved place by its name, an unnamed spot as the town's spot
+        nmText.textContent = (!lv ? g.label : lv.kind === 'spot' && !lv.saved ? g.label + ' · exact spot' : lv.label) + ' ';
         zoneLine.textContent = 'Time zone: ' + (lv ? gfZoneText(lv.zone, lv.abbr, lv.offset_min) : gfOff(g.offset_min) + (g.zone ? ' · ' + g.zone : ''));
         ba.textContent = ''; if (lv) { ba.appendChild(gfBeforeAfter(lv.example)); }
       }
