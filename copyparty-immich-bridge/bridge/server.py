@@ -154,9 +154,13 @@ State (retained, refreshed at least every 60 s):
   ImmichBridge/state/backoff_until     ISO-8601 UTC time of the next check ("none" when not backing off)
   ImmichBridge/state/imported_total    files imported by the bridge (all people)
   ImmichBridge/state/autofix           JSON counts of automatic place/time corrections: applied, review, ...
+  ImmichBridge/state/links             JSON of imported shared links (counts only): imports, watching, link_ok,
+                                       link_unreachable, link_failing, stopped, found_later, last_check, next_check,
+                                       last_found_at (ISO-8601 UTC or "none")
   ImmichBridge/state/summary           JSON with all of the above
 Events (not retained):
-  ImmichBridge/event                   JSON {{t, level, src, msg}}: backing off, resuming
+  ImmichBridge/event                   JSON {{t, level, src, msg}}: backing off, resuming, new files found at a
+                                       shared link, a shared link stopped working
 Commands: none.
 
 ## HTTP (open)
@@ -171,7 +175,11 @@ POST {page}/api/links/inspect  {{"url"}} -> title, counts, days, name suggestion
 POST {page}/api/links/import   {{"url", "name"?}} -> job; downloads into the person's folder, imports, then deletes
                                the NAS copy once Immich has the same bytes and correction is done
 GET  {page}/api/links          recent jobs, each with stages: downloaded, on_nas, uploading, in_immich, not_taken
-                               (+ not_taken_reason), corrected, checked, waiting (corrects = false: no correction runs)
+                               (+ not_taken_reason), corrected, checked, waiting (corrects = false: no correction runs);
+                               and the watching of the link: watching, link (ok | unreachable | failing | gone), link_error,
+                               checked, next_check (unix s), found_later, last_found, last_found_at, removed, watch_end
+POST {page}/api/links/watch    {{"id", "watch": true|false}} -> keep reading the link for new files, or stop
+POST {page}/api/links/check    {{"id"}} -> read the link again now (202; poll GET /api/links)
 """
 
 
@@ -379,6 +387,17 @@ def make_handler(
                 return
             uid = self._link_caller(body=body)
             if uid is None:
+                return
+            if self.path in ("/api/links/watch", "/api/links/check"):
+                jid = body.get("id")
+                if not isinstance(jid, str) or not links.job(jid) or links.job(jid)["uid"] != uid:
+                    self._send_json(404, {"error": "no such import"})
+                elif self.path == "/api/links/check":
+                    self._send_json(202, links.check_soon(jid, uid))
+                elif not isinstance(body.get("watch"), bool):
+                    self._send_json(400, {"error": "watch must be true or false"})
+                else:
+                    self._send_json(200, links.set_watch(jid, uid, body["watch"]))
                 return
             url = body.get("url")
             if not isinstance(url, str) or not url.strip():
@@ -778,7 +797,7 @@ def make_handler(
             if manager is not None and self.path.startswith("/api/users"):
                 self._users_post()
                 return
-            if self.path in ("/api/links/inspect", "/api/links/import") and links is not None:
+            if self.path in ("/api/links/inspect", "/api/links/import", "/api/links/watch", "/api/links/check") and links is not None:
                 self._links_post()
                 return
             if self.path.startswith("/api/geofix") and geofix is not None:

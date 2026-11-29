@@ -235,7 +235,8 @@ def test_a_download_cut_short_by_a_restart_is_reported_not_left_running(tmp_path
     db.close()
     li2 = LinkImports(str(tmp_path / "links.db"), lambda uid: None)
     j = li2.job("j1")
-    assert j["state"] == "stopped" and "paste the link again" in j["error"] and j["earlier"] == 0
+    assert j["state"] == "stopped" and "next check of the link carries on" in j["error"] and j["earlier"] == 0
+    assert j["watching"] and j["next_check"] == 0  # due at once: the check finishes the download
 
 
 # ---------------------------------------------------------------------------------------------- tidying up

@@ -64,6 +64,10 @@
   .health { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0 0 10px; }
   .health > span { min-width: 0; overflow-wrap: anywhere; }
   .lk-stages { font-size: 13px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+  .lk-watch { font-size: 13px; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+  .lk-watch span { min-width: 0; overflow-wrap: anywhere; }
+  .lk-watch .warn { color: var(--warn); }
+  .lk-watch .bad { color: var(--bad); }
   .pill { font-size: 12px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); }
   .pill.imported { color: var(--ok); } .pill.duplicate { color: var(--muted); } .pill.failed { color: var(--bad); } .pill.skipped { color: var(--warn); }
   .row { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -188,7 +192,8 @@
       <div class="card" id="linkCard">
         <h2>Add photos from a shared link</h2>
         <p class="muted" style="margin-top:0">Paste a Google Photos shared album or Google Drive folder link. The photos are saved to the NAS,
-          imported into an album, corrected like any upload, and the NAS copy is deleted once it is safely in Immich.</p>
+          imported into an album, corrected like any upload, and the NAS copy is deleted once it is safely in Immich.
+          The link is then checked every few hours: photos added to it later go into the same album, until the link stops working.</p>
         <div class="lk-row"><input id="lkUrl" type="url" placeholder="https://photos.app.goo.gl/..." autocomplete="off">
           <button id="lkLook">Look</button></div>
         <div id="lkMsg" class="muted" style="margin-top:6px"></div>
@@ -1615,6 +1620,7 @@
         row.appendChild(el('b', {}, j.name));
         row.appendChild(el('span', { 'class': 'muted' }, (head ? ' · ' + head : '') + ' · ' + ago(j.created)));
         row.appendChild(el('div', { 'class': 'lk-stages' }, lkStages(j, s, busy)));
+        row.appendChild(lkWatch(j));
         var pct = lkPct(j, s);
         if (pct !== null) { var bar = el('div', { 'class': 'progbar' }); var f = el('i'); f.style.width = pct + '%'; bar.appendChild(f); row.appendChild(bar); }
         box.appendChild(row);
@@ -1638,6 +1644,42 @@
     }
     out.push(s.on_nas ? s.on_nas + ' on the NAS' : (s.downloaded ? 'NAS copy tidied away' : 'nothing on the NAS'));
     return out.join(' · ');
+  }
+  // Every import keeps watching its link for files added later, until the link stops working.
+  function lkWatch(j) {
+    var box = el('div', { 'class': 'lk-watch' }), now = Date.now() / 1000, t, cls = '';
+    var next = j.next_check ? (j.next_check <= now ? 'next check soon' : 'next check in ' + fmtDur(Math.round(j.next_check - now))) : '';
+    if (!j.watching) {
+      t = 'Not watching the link' + (j.watch_end ? ': ' + j.watch_end : '');
+      cls = j.link === 'gone' ? 'bad' : '';
+    } else if (j.link === 'failing') {
+      t = 'The link says nothing is shared (' + (j.gone_checks || 1) + ' check' + (j.gone_checks > 1 ? 's' : '') + ' in a row'
+        + (j.gone_since ? ', for ' + ago(j.gone_since).replace(' ago', '') : '') + '). Watching stops when this lasts a day'
+        + (next ? ' · ' + next : '') + '.';
+      cls = 'warn';
+    } else if (j.link === 'unreachable') {
+      t = 'Watching the link · last check could not reach it' + (j.link_error ? ' (' + j.link_error + ')' : '') + ' · ' + next;
+      cls = 'warn';
+    } else {
+      t = 'Watching the link for new files' + (j.checked ? ' · checked ' + ago(j.checked) : '') + (next ? ' · ' + next : '');
+    }
+    box.appendChild(el('span', cls ? { 'class': cls } : {}, t));
+    if (j.found_later) { box.appendChild(el('span', {}, j.found_later + ' added to the link later and imported' + (j.last_found_at ? ' (last ' + ago(j.last_found_at) + ')' : ''))); }
+    if (j.removed) { box.appendChild(el('span', { 'class': 'muted' }, j.removed + ' no longer at the link (kept in Immich)')); }
+    if (j.state !== 'running') {
+      var chk = el('button', { 'class': 'link' }, 'Check now');
+      chk.onclick = function () {
+        chk.disabled = true; chk.textContent = 'Checking…';
+        api('POST', '/api/links/check', lkBody({ id: j.id })).then(function () { setTimeout(lkJobs, 3000); }).catch(fail);
+      };
+      box.appendChild(chk);
+    }
+    var tog = el('button', { 'class': 'link' }, j.watching ? 'Stop watching' : 'Watch again');
+    tog.onclick = function () {
+      api('POST', '/api/links/watch', lkBody({ id: j.id, watch: !j.watching })).then(lkJobs).catch(fail);
+    };
+    box.appendChild(tog);
+    return box;
   }
   function lkPct(j, s) {
     if (j.state === 'running') { return j.total ? Math.round(100 * (j.done + j.skipped + j.failed + (j.earlier || 0)) / j.total) : 0; }

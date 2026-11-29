@@ -164,6 +164,8 @@ def main() -> int:
     PRESSURE._ping = client.ping
     PRESSURE.start()
 
+    links_box: list = []  # the link importer is made further down; MQTT may ask before that
+
     def snapshot() -> dict:
         b = PRESSURE.describe()
         counts = state.counts()
@@ -176,6 +178,11 @@ def main() -> int:
                "state/backoff": "ON" if b["busy"] else "OFF", "state/backoff_reason": b["reason"] or "none",
                "state/backoff_until": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(b["until"])) if b["until"] else "none",
                "state/imported_total": str(counts.get("imported", 0)), "state/autofix": auto}
+        if links_box:
+            try:
+                out["state/links"] = links_box[0].summary()
+            except Exception:
+                log.debug("link summary unavailable", exc_info=True)
         out["state/summary"] = {k.split("/")[-1]: v for k, v in out.items()}
         return out
 
@@ -215,7 +222,14 @@ def main() -> int:
             return None
         return autofix.stage_of(asset_id)
 
-    links = LinkImports(os.path.join(data_dir, "links.db"), link_person, corrections_done, correction_of=correction_of)
+    def link_event(level: str, msg: str) -> None:
+        mqtt.event(level, msg)
+        mqtt.refresh()
+
+    links = LinkImports(os.path.join(data_dir, "links.db"), link_person, corrections_done, correction_of=correction_of,
+                        recheck_s=lambda: cfg.link_recheck_hours * 3600,
+                        can_check=lambda: not cfg.paused and not PRESSURE.describe()["busy"], on_event=link_event)
+    links_box.append(links)
 
     def link_cleanup_loop() -> None:
         while not stop_event.wait(600):
@@ -223,6 +237,10 @@ def main() -> int:
                 links.cleanup()
             except Exception:
                 log.exception("shared-link tidy-up failed")
+            try:
+                links.check_due()  # imported links are read again for files added since
+            except Exception:
+                log.exception("checking shared links for new files failed")
 
     threading.Thread(target=link_cleanup_loop, name="link-cleanup", daemon=True).start()
     httpd = serve(cfg, state, worker, settings, logs, scan_now=wake_sweep.set, manager=manager, geofix=geofix, links=links)

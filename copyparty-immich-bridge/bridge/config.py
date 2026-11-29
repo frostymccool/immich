@@ -32,6 +32,17 @@ def _people_root_env(raw: str) -> str:
     return "off" if raw.lower() in ("off", "none", "no", "false") else os.path.normpath(raw)
 
 
+def _hours(raw: str) -> float:
+    """LINK_RECHECK_HOURS: a number of hours, at least 0.5; 0 (or off/never/no) switches the rechecking off."""
+    raw = (raw or "").strip().lower()
+    if raw in ("off", "never", "no", "false", "0", ""):
+        return 0.0 if raw else 6.0
+    try:
+        return max(0.5, float(raw))
+    except ValueError:
+        return 6.0
+
+
 def normalize_ext(ext: str) -> str:
     return ext.strip().lstrip(".").lower()
 
@@ -83,6 +94,9 @@ class Config:
 
     # Stack each camera RAW with the JPG/HEIC saved next to it (JPG as the cover), the whole library included.
     stack_raw: bool = True
+
+    # Read every imported shared link again this often for files added since (0 = never), until the link stops working.
+    link_recheck_hours: float = 6.0
 
     # MQTT state/events (mqtt://[user:pass@]host:1883, empty = off) and the URL others reach this page at (for llms.txt)
     mqtt_url: str = ""
@@ -202,6 +216,7 @@ class Config:
             album_from_folder=e.get("ALBUM_FROM_FOLDER", "true").strip().lower() not in ("0", "false", "no", "off"),
             auto_fix=e.get("AUTO_FIX", "false").strip().lower() in ("1", "true", "yes", "on"),
             stack_raw=e.get("STACK_RAW", "true").strip().lower() not in ("0", "false", "no", "off"),
+            link_recheck_hours=_hours(e.get("LINK_RECHECK_HOURS", "6")),
             mqtt_url=e.get("MQTT_URL", "").strip(),
             public_url=e.get("PUBLIC_URL", "").strip().rstrip("/"),
             include_extensions=include_extensions,

@@ -100,6 +100,7 @@ starts the bridge, asks only for the Immich API key). The manual steps below are
 | `AUTO_FIX_SAME_MOMENT` / `AUTO_FIX_LOOKS_LIKE` | `0.85` / `0.75` | Image similarity (Immich's CLIP model) for two shots of the same moment (sets a camera's clock), and for the same scene (gives the place of an outing). Needs `IMMICH_ML_URL` |
 | `STACK_RAW` | `true` | Stack each camera RAW (dng nef nrw orf arw cr2 cr3 rw2 raf raw pef srw) behind the JPG/HEIC with the same name in the same Immich folder, the JPG as the cover. The first sweep covers the whole library, later ones what Immich received since (every 10 min). Pairs already in a stack are left alone; once per pair. Main account only; the key needs `stack.read`, `stack.create` + `asset.update` |
 | `AUTO_FIX_WINDOW_S` | `1800` | How far in time a geotagged photo may be from a file to count as evidence |
+| `LINK_RECHECK_HOURS` | `6` | How often every imported shared link is read again for files added since (at least 0.5; `0`/`off` = never). Watching a link ends only when the link itself says nothing is shared on 3 checks in a row over at least a day; network problems never end it. |
 | `LINK_KEEP_DAYS` | `7` | Days a file saved from a shared link stays on the NAS when automatic correction has not finished with it; once it is in Immich and corrected it is deleted at once. |
 | `XMP_WAIT_S` | `45` | Seconds a RAW photo (or a photo in a folder with XMP files) waits for its camera sidecar to arrive before it is imported; 0 = never wait. The sidecar goes to Immich with the photo. |
 | `AUTO_FIX_PAUSE_S` | `6` | Seconds to wait after each automatic change (at most 50 every 5 minutes), so Immich never gets a burst. |
@@ -147,6 +148,16 @@ again) and how many look like photos you already have (same second or file name:
 copy of anything byte-identical). Each import then shows where its files are, refreshed live:
 `274 at the link · 274 downloaded · 251 in Immich · 23 uploading (Immich busy, waiting) · 120 corrected (or already right) · 101 waiting for correction · 274 on the NAS`,
 plus files Immich would not take (with the reason) and files the corrections looked at but could not settle yet.
+
+Every imported link stays **watched**: every `LINK_RECHECK_HOURS` (default 6) the bridge reads it again, downloads
+what was added since into the same folder (so the same Immich album) and tries again what failed. Files removed from
+the link stay in Immich and are only counted. Each import shows its watch line, e.g.
+`Watching the link for new files · checked 30 min ago · next check in 5 h · 1 added to the link later and imported`,
+or why it is not: `last check could not reach it (...)` (a network problem; never ends the watching),
+`The link says nothing is shared (2 checks in a row, for 6 h)`, `Not watching the link: the link stopped working (HTTP 404)`.
+`Check now` reads it at once, `Stop watching` / `Watch again` switch it per import. Checks wait while imports are
+paused or Immich is overloaded. MQTT: `ImmichBridge/state/links` (counts only, no album names) and an event when new
+files are found or a link stops working.
 
 ## Fix locations (missing GPS / time zone)
 

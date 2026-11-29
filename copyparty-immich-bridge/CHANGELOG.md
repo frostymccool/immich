@@ -3,6 +3,20 @@
 Versions are shown in the page header, `GET /healthz`, the start-up log line and the phone app's bridge tile
 (header also shows the installed commit).
 
+## 0.13.0 - shared links stay watched for new files
+
+- Every imported shared link (Google Photos album, Drive folder) is read again every `LINK_RECHECK_HOURS` (6):
+  files added since go into the same folder and album, failed files are retried, removed files are only counted.
+  Seen on a real Drive folder: one photo was added to it hours after the import and was never picked up.
+- Watching ends only when the link says nothing is shared (401/403/404/410, empty, sign-in page) on 3 checks in a
+  row over at least a day; network problems never end it. An import cut short by a restart is finished by the next
+  check. Older imports without item keys adopt what the link holds at their first check (nothing downloaded twice).
+- Page: a watch line per import (checked, next check, found later, removed, unreachable/failing/stopped with the
+  reason) with Check now and Stop watching / Watch again. API: `POST /api/links/watch`, `POST /api/links/check`;
+  `GET /api/links` jobs carry the watch fields.
+- MQTT: retained `ImmichBridge/state/links` (counts only) and events for new files found and a link that stopped
+  working.
+
 ## 0.12.6 - place card title for an unnamed spot
 
 - Fix locations: with an unnamed exact spot selected the title reads "<town> · exact spot" (not "Exact spot of your
