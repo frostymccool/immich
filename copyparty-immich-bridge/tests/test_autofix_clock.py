@@ -7,7 +7,7 @@ import pytest
 
 from bridge import autofix as af
 import bridge.autofix as autofix_mod
-from bridge.autofix import NO_ZONE, AutoFix, clock_offset_from_pairs, describe_offset
+from bridge.autofix import MANUAL_ZONE, NO_ZONE, AutoFix, clock_offset_from_pairs, describe_offset, manual_clock
 from bridge.state import StateStore
 from tests.test_geofix import KYOTO, LISBON, asset, rig  # noqa: F401
 
@@ -133,6 +133,56 @@ def test_a_camera_with_a_wrong_clock_is_aligned_by_pictures_of_the_same_moment(r
     with fix._lock:
         whys = [r[0] for r in fix._db.execute("SELECT why FROM changes WHERE field='dateTimeOriginal'")]
     assert len(whys) == 5 and "8 h 11 min behind UTC" in whys[0]
+
+
+def test_cameras_set_by_hand_are_told_apart_from_phones():
+    assert manual_clock("Canon Canon EOS RP") and manual_clock("NIKON CORPORATION NIKON D3100") and manual_clock("FUJIFILM X-T5")
+    assert not manual_clock("samsung Galaxy Z Fold8") and not manual_clock("Apple iPhone 16") and not manual_clock("Sony Xperia 1 VI")
+    assert not manual_clock("GoPro HERO12 Black") and not manual_clock("")
+
+
+def test_a_dslr_zone_set_wrong_by_hand_gives_way_to_phone_pictures_of_the_same_moment(rig, auto):  # noqa: F811
+    fix, imported, seed, _ = auto
+    for i in range(5):
+        seed(phone_id(i), unit(i))
+    ids = []
+    for i in range(5):  # the camera says +01:00 (left on home time); its clock is really 8 h 11 min behind UTC
+        naive = PHONE_UTC[i] + timedelta(seconds=CLOCK_S)
+        p = rig.add(f"Temple/IMG_{5700 + i}.JPG", {"DateTimeOriginal": naive.strftime("%Y:%m:%d %H:%M:%S"),
+                                                   "OffsetTimeOriginal": "+01:00", **CANON})
+        aid = imported(p, naive - timedelta(hours=1))  # what Immich read: the camera's own zone
+        seed(aid, unit(i))
+        ids.append(aid)
+    first = fix.run_once()
+    assert first == {"review": 5, "clock decided": 1}
+    assert fix.describe()["review"][0]["reason"] == MANUAL_ZONE and updates(rig) == {}
+    assert fix.run_once() == {"applied": 5}
+    assert updates(rig)[ids[0]]["dateTimeOriginal"] == "2026-05-01T13:30:00+09:00"  # the phones' moment, not +01:00
+
+
+def test_with_no_phone_pictures_then_the_dslr_keeps_the_zone_it_was_set_to(rig, auto):  # noqa: F811
+    fix, imported, seed, _ = auto
+    p = rig.add("Alps/IMG_5800.JPG", {"DateTimeOriginal": "2026:09:01 10:00:00", "OffsetTimeOriginal": "+02:00", **CANON})
+    aid = imported(p, datetime(2026, 9, 1, 8, 0))
+    fix.run_once()  # waits for phone pictures, finds none within 15 hours
+    assert fix.describe()["clocks"][0]["reason"].startswith("no pictures from a device with a trusted clock")
+    fix.run_once()
+    with fix._lock:
+        assert fix._db.execute("SELECT basis FROM autofix WHERE asset_id=?", (aid,)).fetchone()[0] == "camera"
+    assert aid not in updates(rig)  # Immich already shows the camera's own time
+
+
+def test_one_phone_picture_vouches_for_one_moment_only(rig, auto):  # noqa: F811
+    fix, imported, seed, _ = auto
+    seed(phone_id(0), unit(0))
+    for i in range(1, 5):
+        seed(phone_id(i), unit(DIM - 2))  # other phone pictures look like nothing
+    for i in range(5):  # every camera shot of the same pool, an hour apart, looks like that one phone picture
+        naive = PHONE_UTC[0] + timedelta(seconds=CLOCK_S, minutes=15 * i)
+        p = rig.add(f"Pool/IMG_{5900 + i}.JPG", {"DateTimeOriginal": naive.strftime("%Y:%m:%d %H:%M:%S"), **CANON})
+        seed(imported(p, naive), unit(0))
+    fix.run_once()
+    assert "only 1 picture(s) match" in fix.describe()["clocks"][0]["reason"]
 
 
 def test_a_decided_clock_is_not_undone_by_the_few_files_left_over(rig, auto, monkeypatch):  # noqa: F811

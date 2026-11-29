@@ -1092,7 +1092,8 @@
       });
       evbox.appendChild(ev); row.appendChild(evbox);
       var txt = el('div', { 'class': 'txt' });
-      var nm = el('div', { 'class': 'name' }, g.label + ' '); nm.appendChild(badge(g.confidence === 'high' ? 'ok' : (g.confidence === 'medium' ? 'warn' : ''), g.confidence === 'high' ? 'confident' : (g.confidence === 'medium' ? 'likely' : 'a guess')));
+      var nm = el('div', { 'class': 'name' }), nmText = document.createTextNode(g.label + ' ');  // follows the chosen "How exact" level
+      nm.appendChild(nmText); nm.appendChild(badge(g.confidence === 'high' ? 'ok' : (g.confidence === 'medium' ? 'warn' : ''), g.confidence === 'high' ? 'confident' : (g.confidence === 'medium' ? 'likely' : 'a guess')));
       txt.appendChild(nm);
       txt.appendChild(el('div', { 'class': 'muted' }, g.sibling
         ? g.sibling.name + ' has GPS and was shot ' + g.sibling.shots + ' file' + (g.sibling.shots === 1 ? '' : 's') + ' away on the same camera, ' + gfGap(g.gap_seconds)
@@ -1101,6 +1102,7 @@
       var zoneLine = el('div', { style: 'margin-top:6px' }), ba = el('div');
       function showLevel() {
         var lv = levels.length ? levels[pick] : null;
+        nmText.textContent = (lv && lv.label ? lv.label : g.label) + ' ';  // the title says what "Use this place" will set
         zoneLine.textContent = 'Time zone: ' + (lv ? gfZoneText(lv.zone, lv.abbr, lv.offset_min) : gfOff(g.offset_min) + (g.zone ? ' · ' + g.zone : ''));
         ba.textContent = ''; if (lv) { ba.appendChild(gfBeforeAfter(lv.example)); }
       }

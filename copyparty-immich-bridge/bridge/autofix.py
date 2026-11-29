@@ -41,7 +41,7 @@ CLOSE_S = 600  # one reference photo alone is enough only this close
 AGREE_KM = 5.0  # references further apart than this mean the owner was travelling: not safe to pick one
 RECHECK_S = 6 * 3600
 CLOCK_RECHECK_S = 1800  # an undecided camera clock: new trusted pictures (a clip just corrected) may settle it
-RULES_VERSION = 2  # bump when new rules should look at every file waiting for review again
+RULES_VERSION = 3  # bump when new rules should look at every file waiting for review again
 BATCH = 50  # files per pass: each change makes Immich re-read the file, so big passes overload a small server
 PAUSE_S = float(os.environ.get("AUTO_FIX_PAUSE_S", "6"))  # between two changes: 50 x 6 s spreads a batch over the 5-minute cycle
 SAME_MOMENT = float(os.environ.get("AUTO_FIX_SAME_MOMENT", "0.85"))  # CLIP similarity of two shots of the same moment
@@ -53,6 +53,18 @@ MAX_CLOCK_S = 26 * 3600
 SAMPLE = 80  # pictures of one camera compared with the references
 MAX_REFS = 400
 NO_ZONE = "the camera's clock has no time zone, so its true time is not known"
+MANUAL_ZONE = "the camera's clock and time zone are set by hand; waiting for phone pictures of the same moment"
+NO_TRUSTED_REFS = "no pictures from a device with a trusted clock within 15 hours"
+# Cameras whose clock and time zone someone sets by hand (DSLR, mirrorless, compact). A phone sets both from the
+# network, so where a phone picture shows the same moment, the camera's own time zone is the one that is wrong.
+MANUAL_CLOCK_MAKES = ("canon", "nikon", "sony", "fujifilm", "olympus", "om digital", "panasonic", "pentax", "ricoh",
+                      "leica", "sigma", "hasselblad", "kodak", "samsung techwin")
+
+
+def manual_clock(camera: str) -> bool:
+    """True for a camera whose clock is set by hand ('make model' as the file states it). A Sony Xperia is a phone."""
+    c = (camera or "").lower()
+    return c.startswith(MANUAL_CLOCK_MAKES) and "xperia" not in c
 
 
 def evaluate(instant: datetime, references: list[dict]) -> tuple[dict | None, str]:
@@ -139,8 +151,11 @@ class AutoFix:
         self._db.execute("""CREATE TABLE IF NOT EXISTS clocks (folder TEXT, camera TEXT, status TEXT, offset_s REAL, zone TEXT,
             pairs INTEGER, reason TEXT, checked_at REAL, PRIMARY KEY (folder, camera))""")
         self._db.execute("CREATE TABLE IF NOT EXISTS embeds (asset_id TEXT PRIMARY KEY, vec TEXT)")
-        if self._db.execute("PRAGMA user_version").fetchone()[0] < RULES_VERSION:
+        version = self._db.execute("PRAGMA user_version").fetchone()[0]
+        if version < RULES_VERSION:
             self._db.execute("UPDATE autofix SET checked_at=0, status='review' WHERE status IN ('review','has_place')")
+            if version < 3:  # a time zone a hand-set camera wrote is no longer proof: look at those files again
+                self._db.execute("UPDATE autofix SET checked_at=0, status='review' WHERE basis='file'")
             self._db.execute(f"PRAGMA user_version={RULES_VERSION}")
         self._db.commit()
 
@@ -220,6 +235,11 @@ class AutoFix:
         return v
 
     # -- one file ---------------------------------------------------------------------------------------------------
+
+    def _clock_reason(self, f: dict) -> str:
+        with self._lock:
+            row = self._db.execute("SELECT reason FROM clocks WHERE folder=? AND camera=?", (f["folder"], f["camera"])).fetchone()
+        return row[0] if row else ""
 
     def _clock_for(self, f: dict) -> tuple[float, str] | None:
         with self._lock:
@@ -367,7 +387,20 @@ class AutoFix:
             self._save(asset_id, path, "review", f.get("date_why") or "no capture time in the file")
             return "review"
         offset_s, zone_hint, basis, time_why = None, "", "file", "clock read from the file"
-        if f["offset_min"] is not None:
+        manual = manual_clock(f["camera"])
+        waiting = NO_ZONE
+        if f["offset_min"] is not None and manual:
+            clock = self._clock_for(f)
+            if clock is not None:  # phone pictures of the same moment outrank the zone the camera was set to
+                offset_s, zone_hint = clock
+                basis, time_why = "matched", f"camera clock {describe_offset(offset_s)}, from pictures of the same moment"
+            elif self._clock_reason(f) == NO_TRUSTED_REFS:  # no phone pictures to compare: the camera's own zone it is
+                offset_s = f["offset_min"] * 60
+                zone_hint = f"UTC{'+' if offset_s >= 0 else '-'}{abs(f['offset_min']) // 60:02d}:{abs(f['offset_min']) % 60:02d}"
+                basis, time_why = "camera", "clock and time zone as set on the camera (no phone pictures then to check them)"
+            else:
+                waiting = MANUAL_ZONE
+        elif f["offset_min"] is not None:
             offset_s = f["offset_min"] * 60
             zone_hint = f"UTC{'+' if offset_s >= 0 else '-'}{abs(f['offset_min']) // 60:02d}:{abs(f['offset_min']) % 60:02d}"
         else:
@@ -384,7 +417,7 @@ class AutoFix:
             if has_place:
                 self._save(asset_id, path, "has_place")
                 return "has_place"
-            self._save(asset_id, path, "review", NO_ZONE)
+            self._save(asset_id, path, "review", waiting)
             return "review"
         instant = f["taken"] - timedelta(seconds=offset_s)
         shown = _iso_utc(exif.get("dateTimeOriginal"))
@@ -418,10 +451,10 @@ class AutoFix:
             (shown_local - shown_utc).total_seconds() - instant.replace(tzinfo=timezone.utc).astimezone(tz).utcoffset().total_seconds()) > 60
         time_wrong = instant_wrong or zone_wrong  # the instant, or the local time Immich shows for it
         if has_place and not time_wrong:
-            self._save(asset_id, path, "has_place")
+            self._save(asset_id, path, "has_place", basis=basis)
             return "has_place"
         if place is None and not time_wrong:
-            self._save(asset_id, path, "review", why)
+            self._save(asset_id, path, "review", why, basis=basis)  # basis: where its (right) time came from
             return "review"
         fields: dict = {}
         if place is not None:
@@ -448,6 +481,9 @@ class AutoFix:
     # -- cameras with a wrong clock ---------------------------------------------------------------------------------
 
     def _trusted_clock(self, a: dict, ours: dict[str, tuple[str, str, str]]) -> bool:
+        exif = a.get("exifInfo") or {}
+        if manual_clock(" ".join(x for x in (exif.get("make"), exif.get("model")) if x)):
+            return False  # set by hand: never the reference for another camera, whatever zone it carries
         row = ours.get(a.get("id"))
         if row is not None:  # imported by this bridge: trusted only once its time is proven by the file itself
             status, reason, basis = row
@@ -458,7 +494,8 @@ class AutoFix:
     def align_clocks(self) -> dict[str, int]:
         """Decides the clock offset of cameras whose files have no zone, folder by folder."""
         with self._lock:
-            rows = self._db.execute("SELECT asset_id, path FROM autofix WHERE status='review' AND reason=?", (NO_ZONE,)).fetchall()
+            rows = self._db.execute("SELECT asset_id, path FROM autofix WHERE status='review' AND reason IN (?,?)",
+                                    (NO_ZONE, MANUAL_ZONE)).fetchall()
             known = {(r[0], r[1]): r[2] for r in self._db.execute("SELECT folder, camera, checked_at FROM clocks")}
             decided = {(r[0], r[1]) for r in self._db.execute("SELECT folder, camera FROM clocks WHERE status='decided'")}
         groups: dict[tuple[str, str], list[tuple[str, dict]]] = {}
@@ -500,7 +537,10 @@ class AutoFix:
         mid = lo + (hi - lo) / 2
         refs = sorted(refs, key=lambda r: abs((r[1] - mid).total_seconds()))[:MAX_REFS]
         if not refs:
-            self._save_clock(key, "review", None, "", 0, "no pictures from a device with a trusted clock within 15 hours")
+            self._save_clock(key, "review", None, "", 0, NO_TRUSTED_REFS)
+            with self._lock:  # a hand-set camera then falls back to its own time zone in the next pass
+                self._db.executemany("UPDATE autofix SET checked_at=0 WHERE asset_id=?", [(a,) for a in ids])
+                self._db.commit()
             return "review"
         step = max(1, len(members) // SAMPLE)
         sample = sorted(members, key=lambda m: m[1]["taken"])[::step][:SAMPLE]
@@ -511,7 +551,7 @@ class AutoFix:
                 return "held"
             if v is not None:
                 ref_vecs.append((r, v))
-        offsets, matched = [], []
+        best_for_ref: dict[str, tuple[float, float, str, dict | None]] = {}
         for asset_id, f in sample:
             v = self._vec(asset_id)
             if PRESSURE.busy:
@@ -519,9 +559,13 @@ class AutoFix:
             if v is None or not ref_vecs:
                 continue
             (rid, utc, rzone, rn), rv = max(ref_vecs, key=lambda x: _cos(v, x[1]))
-            if _cos(v, rv) >= SAME_MOMENT:
-                offsets.append((f["taken"] - utc).total_seconds())
-                matched.append((rzone, rn))
+            sim = _cos(v, rv)
+            # one reference picture shows one moment: when several camera shots look like it (the same pool, an hour
+            # apart), only the most alike counts, or a look-alike scene would pass for many moments
+            if sim >= SAME_MOMENT and sim > best_for_ref.get(rid, (0.0,))[0]:
+                best_for_ref[rid] = (sim, (f["taken"] - utc).total_seconds(), rzone, rn)
+        offsets = [b[1] for b in best_for_ref.values()]
+        matched = [(b[2], b[3]) for b in best_for_ref.values()]
         off, n, why = clock_offset_from_pairs(offsets)
         if off is None:
             self._save_clock(key, "review", None, "", n, why)

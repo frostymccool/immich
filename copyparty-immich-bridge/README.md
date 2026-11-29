@@ -194,7 +194,13 @@ It also corrects wrong camera clocks:
   image model of Immich's own machine-learning service. Shots of the SAME MOMENT (similarity of at least
   `AUTO_FIX_SAME_MOMENT`) give the camera's clock offset; at least 3 pairs must agree within 3 minutes, otherwise nothing
   changes. Example: a camera left on another zone and 12 minutes adrift is found to be "8 h 11 min behind UTC" from
-  13 shots that match a GoPro's.
+  13 shots that match a GoPro's. Each trusted picture counts for one moment only (the camera shot most like it), so a
+  scene that looks the same all afternoon cannot pass for many moments.
+- **A camera set by hand is not proof**: a DSLR, mirrorless or compact camera (Canon, Nikon, Sony Alpha, Fujifilm,
+  Olympus/OM, Panasonic, Pentax/Ricoh, Leica, Sigma, Hasselblad, Kodak) has its clock AND time zone set by hand, while a
+  phone sets both from the network. So the zone such a camera writes is not trusted: its clock is found from phone
+  pictures of the same moment as above, and only when no phone or other trusted picture exists within 15 hours is
+  the camera's own zone used. These cameras are never the reference for another camera's clock.
 - **The place of an outing**: when no geotagged photo is within 30 minutes, your geotagged photos from 3 hours before to
   3 hours after that camera's outing that look like it (`AUTO_FIX_LOOKS_LIKE`) give the place, only if they all agree on one spot.
 

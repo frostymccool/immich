@@ -3,6 +3,19 @@
 Versions are shown in the page header, `GET /healthz`, the start-up log line and the phone app's bridge tile
 (header also shows the installed commit).
 
+## 0.12.5 - a phone outranks a camera set by hand
+
+- A DSLR/mirrorless/compact camera (Canon, Nikon, Sony Alpha, Fujifilm, Olympus/OM, Panasonic, Pentax/Ricoh, Leica,
+  Sigma, Hasselblad, Kodak) has its clock and time zone set by hand; a phone sets both from the network. The zone such a
+  camera writes is no longer taken as proof: its clock is found from phone pictures of the same moment, and only with
+  no trusted pictures within 15 hours is the camera's own zone used. Such cameras are never a reference for another
+  camera. (Found with a family's Canon EOS RP in Mexico still set to UTC+1.)
+- Clock matching counts each trusted picture once (its most alike camera shot), so one look-alike scene no longer
+  stands in for many moments.
+- Files whose time was taken as proven by the file are looked at again once (rules version 3).
+- Fix locations: a suggestion's bold title follows the chosen "How exact" level (the saved place or spot when that is
+  picked, the town when the town is), so it says what "Use this place" will set.
+
 ## 0.12.4 - the page fits narrow screens (the real cause)
 
 - The health line on the Status tab was built from parts with no place to break between them, so on a narrow screen
