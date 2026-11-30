@@ -1318,3 +1318,17 @@ def test_status_me_shows_only_the_signed_in_persons_own_bridge(world):
 def test_status_me_says_immich_is_unreachable_not_signed_out(world):
     world.cfg.immich_url = "http://127.0.0.1:9"
     assert me(world, "tok-anything") == (503, {"error": "immich unreachable"})
+
+
+@pytest.mark.parametrize("key,hint", [
+    ("123e4567-e89b-12d3-a456-426614174000", "the key's ID"),
+    ("abcDEF123456789 xyzXYZ98765432101234567", "space or line break"),
+    ("abcDEF123456…", "shortened or masked"),
+    ("abcDEF12345", "only 11 characters"),
+    ("abcDEF1234567890abcDEF1234567890abcDEF12", "does not know it"),
+])
+def test_an_invalid_key_says_what_looks_wrong_with_it(world, key, hint):
+    world.stub_alice.api_key_status = 401
+    world.by_key[key] = world.stub_alice.url
+    code, body = call(world.base, "POST", "/api/users/check", {"api_key": key})
+    assert code == 400 and "not valid" in body["error"] and hint in body["error"] and key not in body["error"]

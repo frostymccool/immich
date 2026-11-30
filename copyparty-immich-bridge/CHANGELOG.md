@@ -3,6 +3,15 @@
 Versions are shown in the page header, `GET /healthz`, the start-up log line and the phone app's bridge tile
 (header also shows the installed commit).
 
+
+## 0.14.2 - an invalid API key says what looks wrong with it
+
+- Adding a person: when Immich refuses a key (HTTP 401), the message now says what is wrong with the pasted text,
+  judged from its shape only (the key is never shown or logged): the key's ID instead of the key (shown once, at
+  creation), a space or line break inside, shortened/masked (… or *), cut off, characters a key never has, or a
+  complete-looking key the server does not know (deleted, or made on another server/account). A key with non-ASCII
+  characters is refused before any request. Missing permissions were and are listed once a key is accepted.
+
 ## 0.14.1 - install as an app, share to upload
 
 - The bridge installs as a web app (Chrome/Edge desktop, Chrome on Android): own window and icon, starting on the bridge

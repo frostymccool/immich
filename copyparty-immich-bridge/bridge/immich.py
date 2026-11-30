@@ -12,11 +12,14 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import uuid
 import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+
+import re
 
 import requests
 
@@ -126,6 +129,30 @@ class _MultipartBody:
 
     def close(self) -> None:
         self._fh.close()
+
+
+UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def key_shape_hint(key: str) -> str:
+    """Why Immich may not know a pasted API key, judged only from its shape (the key itself is never shown or logged).
+    An Immich API key secret is a single run of about 40 letters, digits, '-' and '_' (ours: 42)."""
+    key = key or ""
+    if not key.strip():
+        return "Nothing was pasted."
+    if any(c.isspace() for c in key.strip()):
+        return "The pasted text has a space or line break inside it: copy the key again as one piece."
+    if UUID.fullmatch(key.strip()):
+        return ("That looks like the key's ID (or an account ID), not the key itself. The key is shown only once, when it "
+                "is created (Immich: Account Settings > API Keys > New API Key); create a new one and copy that.")
+    if "…" in key or "..." in key or "*" in key:
+        return "The pasted text is shortened or masked (it contains … or *): copy the full key shown when it was created."
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", key.strip()):
+        return "The pasted text has characters an Immich key never has: copy only the key."
+    if len(key.strip()) < 30:
+        return f"It is only {len(key.strip())} characters long; an Immich key is about 40, so it looks cut off."
+    return ("It looks like a complete key, so Immich does not know it: it was deleted, or created on a different Immich "
+            "server or account. Create a new key on this server (Account Settings > API Keys) and paste it straight away.")
 
 
 class ImmichClient:
@@ -326,12 +353,15 @@ class ImmichClient:
     def key_permissions(self) -> tuple[set[str] | None, str | None]:
         """What this API key may do: (granted permissions, None) or (None, reason). GET /api-keys/me needs no
         permission at all, so it works even for a key that cannot do anything else."""
+        key = self._session.headers.get("x-api-key", "")
+        if not str(key).isascii():  # cannot even be sent in a header; Immich never issues such a key
+            return None, "That API key is not valid. " + key_shape_hint(key)
         try:
             resp = self._session.get(self._base + "/api/api-keys/me", timeout=self._timeout)
         except requests.RequestException as ex:
             return None, f"Could not reach Immich at {self._base} ({type(ex).__name__}); is the address right and Immich running?"
         if resp.status_code == 401:
-            return None, "Immich says that API key is not valid. Check it was copied completely and was created on THIS Immich server."
+            return None, "Immich says that API key is not valid. " + key_shape_hint(self._session.headers.get("x-api-key", ""))
         if resp.status_code != 200:
             return None, f"Immich answered HTTP {resp.status_code} when asked what the key may do."
         try:
@@ -347,7 +377,7 @@ class ImmichClient:
         except requests.RequestException as ex:
             return None, f"Could not reach Immich at {self._base} ({type(ex).__name__}); is the address right and Immich running?"
         if resp.status_code == 401:
-            return None, "Immich says that API key is not valid. Check it was copied completely and was created on THIS Immich server."
+            return None, "Immich says that API key is not valid. " + key_shape_hint(self._session.headers.get("x-api-key", ""))
         if resp.status_code == 403:
             return None, ("That key is valid, but it was created without the 'user.read' permission, which the bridge needs "
                           "to tell whose account it is. In Immich create a new key (Account Settings > API Keys) with all permissions.")
