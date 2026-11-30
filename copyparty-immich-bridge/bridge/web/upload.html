@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upload · Immich Bridge</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #ffffff; --text: #1c2129; --muted: #627083; --line: #d5dae2;
+    --accent: #3b6df0; --accent-text: #ffffff; --ok: #1f9d55; --warn: #c27c0e; --bad: #d23b3b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #11151a; --panel: #1a2028; --text: #e6eaf0; --muted: #94a0b2; --line: #333c49;
+      --accent: #6c93ff; --accent-text: #0c1020; --ok: #45c47a; --warn: #e5a73a; --bad: #ff7676; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; }
+  header a { color: var(--accent); }
+  .grow { flex: 1 1 auto; }
+  main { max-width: 980px; margin: 0 auto; padding: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; min-width: 0; }
+  h2 { font-size: 16px; margin: 0 0 8px; }
+  .muted { color: var(--muted); }
+  .hidden { display: none !important; }
+  input, select { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 100%; max-width: 420px; }
+  input[type=checkbox], input[type=radio] { width: auto; }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .row > * { min-width: 0; }
+  .errs { color: var(--bad); overflow-wrap: anywhere; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+  .drop { border: 2px dashed var(--line); border-radius: 12px; padding: 28px 16px; text-align: center; }
+  .drop.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .banner { border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; border: 1px solid var(--line); overflow-wrap: anywhere; }
+  .banner.warn { border-color: var(--warn); } .banner.bad { border-color: var(--bad); } .banner.ok { border-color: var(--ok); }
+  .group { border-top: 1px solid var(--line); padding: 10px 0; }
+  .group:first-child { border-top: 0; }
+  .gfiles { font-size: 13px; overflow-wrap: anywhere; }
+  .file { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .file:first-child { border-top: 0; }
+  .fname { overflow-wrap: anywhere; font-weight: 500; }
+  .fline { font-size: 13px; overflow-wrap: anywhere; grid-column: 1 / -1; }
+  .fact { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+  .fact button { padding: 3px 8px; font-size: 13px; }
+  .bar { height: 6px; border-radius: 99px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; grid-column: 1 / -1; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); }
+  .stages { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; grid-column: 1 / -1; }
+  .stages span { white-space: nowrap; color: var(--muted); }
+  .stages span.on { color: var(--ok); }
+  .opts label { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; }
+  textarea { font: 13px/1.4 ui-monospace, monospace; width: 100%; min-height: 120px; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+  code { overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Upload</h1>
+  <span class="muted" id="who"></span>
+  <span class="grow"></span>
+  <a href="/" id="back">Bridge page</a>
+  <button id="signOut" class="hidden">Sign out</button>
+</header>
+<main>
+  <div id="insecure" class="card hidden">
+    <h2>Open this page on the bridge's https address</h2>
+    <p>Uploading needs a secure page (the browser only computes the file checks there). Open the bridge through its
+      https name on your home network or the VPN, not <code id="hereUrl"></code>.</p>
+  </div>
+
+  <div id="signin" class="card hidden">
+    <h2>Sign in with your Immich account</h2>
+    <p class="muted">Each person uploads into their own folder. Your password goes to Immich only; the bridge does not keep it.
+      Accounts that sign in to Immich through another service (OAuth) have no password and can't sign in here.</p>
+    <form id="signinForm" autocomplete="on">
+      <p><input id="email" type="email" autocomplete="username" placeholder="Immich email" required></p>
+      <p><input id="password" type="password" autocomplete="current-password" placeholder="Immich password" required></p>
+      <p id="signinErr" class="errs hidden"></p>
+      <p><button class="primary" type="submit">Sign in</button></p>
+    </form>
+  </div>
+
+  <div id="cplogin" class="card hidden">
+    <h2>Your copyparty password</h2>
+    <p class="muted">Uploads go to copyparty with your own copyparty login (<b id="cpUser"></b>, folder <code id="cpVol"></code>).
+      Enter it once; the bridge keeps it and never shows it again. It asks again only if copyparty refuses it.
+      Type carefully: copyparty blocks this address for a day after a few wrong passwords, so the bridge stops after 3 an hour.</p>
+    <form id="cpForm" autocomplete="off">
+      <p><input id="cpUserIn" type="text" placeholder="copyparty user name" autocomplete="off"></p>
+      <p><input id="cpPw" type="password" placeholder="copyparty password" autocomplete="new-password" required></p>
+      <p id="cpErr" class="errs hidden"></p>
+      <p><button class="primary" type="submit">Save</button></p>
+    </form>
+  </div>
+
+  <div id="app" class="hidden">
+    <div id="runBanner" class="banner hidden"></div>
+    <div id="resumeCard" class="card hidden">
+      <h2>Unfinished uploads on this device</h2>
+      <p id="resumeText"></p>
+      <p class="muted">A page can't open files again by itself. Pick the same files or folder again (or drop them) and only
+        the missing parts are sent.</p>
+      <p class="row"><button id="resumeForget">Forget them</button></p>
+    </div>
+
+    <div class="card" id="pickCard">
+      <div class="drop" id="drop">
+        <p><b>Drop files or folders here</b></p>
+        <p class="row" style="justify-content:center">
+          <button class="primary" id="pickFiles">Files…</button>
+          <button id="pickFolder">Folder…</button>
+          <button id="pickFolderRw" class="hidden" title="Desktop Chrome/Edge: lets the page delete each original once it is safe">Folder (allow deleting)…</button>
+        </p>
+        <p class="muted" id="pickNote" style="margin:0"></p>
+      </div>
+      <input type="file" id="fileIn" multiple class="hidden">
+      <input type="file" id="dirIn" webkitdirectory multiple class="hidden">
+    </div>
+
+    <div class="card hidden" id="planCard">
+      <h2>Before uploading</h2>
+      <p class="muted" id="planNote"></p>
+      <div id="groups"></div>
+      <div class="opts">
+        <label><input type="checkbox" id="optSmallest"> Smallest first</label>
+        <label id="optDelWrap" class="hidden"><input type="checkbox" id="optDelete"> Delete originals once they are safely on the server and in Immich (this upload only)</label>
+      </div>
+      <p class="row"><button class="primary" id="go">Upload</button> <button id="cancelPlan">Cancel</button></p>
+    </div>
+
+    <div class="card hidden" id="runCard">
+      <div class="row"><h2 style="margin:0">Uploads</h2><span class="grow"></span>
+        <span class="muted" id="runSum"></span></div>
+      <p class="muted" id="wakeNote" style="margin:4px 0 8px"></p>
+      <p class="row"><button id="pause">Pause</button><button id="resume" class="hidden primary">Resume</button>
+        <button id="stop">Stop</button><button id="addMore">Add files</button></p>
+      <div id="files"></div>
+    </div>
+
+    <div class="card hidden" id="safeCard">
+      <h2>Safe to delete from your device</h2>
+      <p class="muted">These originals are on copyparty (checked chunk by chunk) and in Immich, or a type Immich does not take.
+        This browser can't delete files on this device, so delete them yourself when you are ready.</p>
+      <textarea id="safeList" readonly></textarea>
+      <p class="row"><button id="safeCopy">Copy</button><button id="safeSave">Download as text</button></p>
+    </div>
+
+    <details class="card" id="setCard">
+      <summary><b>Upload settings</b> <span class="muted">(saved for you on the bridge)</span></summary>
+      <div class="opts">
+        <label>Parallel connections <select id="setPar" style="width:auto"><option>1</option><option>2</option><option>3</option><option selected>4</option><option>6</option><option>8</option></select></label>
+        <label><input type="checkbox" id="setAuto"> Name folders automatically (<i>Place YYYY-MM-DD Camera</i>)</label>
+        <label><input type="checkbox" id="setRecreate"> Recreate the picked folder structure (when folders are not named automatically)</label>
+        <label><input type="checkbox" id="setSmall"> Smallest first</label>
+        <label class="hidden" id="setDelWrap"><input type="checkbox" id="setDel"> Delete originals after a safe upload (desktop Chrome/Edge folders picked with "allow deleting")</label>
+        <label>Also start a group from these types <input id="setTrig" type="text" placeholder="lrv, insv, insp"></label>
+        <p class="row"><button id="setSave">Save settings</button> <button id="cpChange">Change copyparty password</button> <span id="setMsg" class="muted"></span></p>
+      </div>
+    </details>
+  </div>
+</main>
+<script src="/upload/app.js"></script>
+</body>
+</html>

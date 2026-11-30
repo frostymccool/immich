@@ -108,6 +108,9 @@ starts the bridge, asks only for the Immich API key). The manual steps below are
 | `BACKOFF_PING_S` | `5` | An Immich ping slower than this counts as overloaded |
 | `MQTT_URL` | *(empty)* | `mqtt://[user:pass@]host:1883`: publish state and events under `ImmichBridge/` (also `mqtt_url` on `PUT /api/config`). Empty = off |
 | `PUBLIC_URL` | *(empty)* | The address others reach this page at; used in `/llms.txt` and to register in a device index over MQTT |
+| `COPYPARTY_URL` | *(empty)* | Switches on **browser upload** (`/upload`): copyparty as the bridge reaches it over Docker, e.g. `http://copyparty:3923` (the installer writes it with `UPLOADS=1`). Empty = off |
+| `COPYPARTY_VERIFY_TLS` | `true` | Check copyparty's certificate when `COPYPARTY_URL` is https |
+| `TRUSTED_PROXIES` | *(empty)* | Addresses or networks of the HTTPS reverse proxy in front of the bridge (comma or space separated). Only from these is `X-Forwarded-For` believed; the bridge passes the real client address on to copyparty, so copyparty's bans land on the client, not on the bridge |
 | `SOURCE_MAPS` | *(empty)* | Several copyparty containers: `name\|/their/path=/bridge/path[,…]` — how to translate hook paths from the container whose hook sets `IMMICH_BRIDGE_SOURCE=name` (the installer writes this for `EXTRA_COPYPARTY`) |
 
 ## Web page (settings, folder picker, status, logs)
@@ -158,6 +161,45 @@ or why it is not: `last check could not reach it (...)` (a network problem; neve
 `Check now` reads it at once, `Stop watching` / `Watch again` switch it per import. Checks wait while imports are
 paused or Immich is overloaded. MQTT: `ImmichBridge/state/links` (counts only, no album names) and an event when new
 files are found or a link stops working.
+
+## Browser upload (`/upload`)
+
+Upload from any browser on the home network or VPN, without the phone app: a desktop or a phone opens
+`https://<the bridge's https name>/upload`, signs in with **their own Immich account**, and uploads into **their own
+copyparty folder**; the bridge then imports it as usual. Switch it on with `UPLOADS=1` when installing (sets
+`COPYPARTY_URL`), and see INSTALL.md "Browser upload" for copyparty's side.
+
+- **Pick or drop**: Files…, Folder…, or drag files and folders onto the page. Desktop Chrome/Edge also offer
+  *Folder (allow deleting)…*.
+- **Same plan as the app**: files are grouped like the app does (Insta360 lenses and previews, DJI/OSV side files,
+  XMP sidecars) and each group gets the app's folder name `<Place> <YYYY-MM-DD> <Camera>` with alternatives and
+  *Type a name…*. The camera comes from EXIF or the Insta360 trailer, the place from photo GPS or the person's own Immich
+  photos that day. The page sends the bridge only the bytes it asks for (a photo's header, a few trailer pieces), never
+  whole files. Groups already on the server (same name and size, not partial) start unticked.
+- **Upload**: up2k through the bridge (`/api/upload/handshake`, `/api/upload/chunk`), with the person's OWN copyparty
+  login, paths pinned under their own volume, every chunk streamed and checked against copyparty's chunk ids. A file
+  copyparty already has needs nothing and gets no confirm (no duplicate names). Parallel connections, smallest first,
+  pause / resume / stop / skip / retry.
+- **Errors and resume**: the app's network rules (wait 5 s, 10 s, 30 s, then every minute; quick checks when the
+  network comes back; give up after 30 min; stall watch 15 s / 45 s; 3 recoveries without progress = needs attention).
+  After a reload, pick the same files again: only the missing chunks are sent.
+- **Into Immich**: each file's line goes *on copyparty (verified)* → *seen by the bridge* → *in Immich* → *corrected*.
+- **Deleting originals**: desktop Chrome/Edge, folder picked with *allow deleting*, switch on for that upload: an
+  original is deleted only when copyparty confirmed it, the bridge holds its receipt, the page re-read the original and
+  every chunk id matched the upload (the bridge checks that too), the file did not change since, and the bridge reports
+  it in Immich (or Immich does not take that type). Anything else keeps the original and says why. *Keep original*
+  per file. Other browsers (Android Chrome, iPhone Safari) cannot delete files: they get a **safe to delete** list to
+  copy or download.
+- **Copyparty's bans** (a day for an address after a few wrong passwords or refusals): the bridge stops a person at the
+  first refused login and never retries it, allows 3 wrong copyparty passwords an hour, pauses after 5 refusals in 2
+  minutes, and passes each client's own address so one person's mistakes don't block everyone.
+- **Limits**: works only on the **https** address (browsers compute the file checks only in a secure page); a page can't
+  reopen files after the tab is closed; phones pause uploads when the screen locks or you switch apps (the page keeps
+  the screen on while uploading). Accounts that sign in to Immich through another service (OAuth) have no password to
+  sign in here.
+
+The admin can upload for anyone: the bridge page's **Upload** button opens `/upload?user=<person>` with the bridge
+token (that person's copyparty login is still needed).
 
 ## Fix locations (missing GPS / time zone)
 
@@ -224,6 +266,11 @@ It also corrects wrong camera clocks:
 - `GET /status` — open: totals only (counters by status, queue depth, `paused`, backlog, `users`, `backoff`); the per-person keys (`watch_dirs`, `priority_dirs`, `albums`, `recent`, `active`) are present but empty. With the bridge token (`X-Bridge-Token`) it adds watch/priority dirs, album health (`albums`: key permission check, added/failed counts, last error, back-fill progress), the 20 most recent items and `extras` (auto-correct counts, MQTT); `?user=<id>` (token) is one person's view
 - `GET /status/me` — the phone app's own view: header `X-Immich-Token: <the app's Immich access token>`. The bridge asks Immich (`/api/users/me`) whose token it is and answers that person's `?user=` view plus `me` and `immich_user`. 401 = no or wrong token, 404 = an Immich user with no bridge account, 503 = Immich could not be asked (try later). Answers are remembered 5 min (60 s for a wrong token), keyed by a hash; the token is never logged. Send it over https only
 - `POST /api/links/inspect` `{"url"}` — reads a shared album: title, photo/video counts, days, `suggestions` (first = default); `POST /api/links/import` `{"url", "name"?}` — starts the download + import (202 with the job); `GET /api/links` — recent jobs with `kept_on_nas` and `stages` (downloaded, on_nas, uploading, in_immich, not_taken, corrected, checked, waiting), plus `backoff`; inspect also returns `imported_before` and `look_alikes`. Bridge token (`user` = person), or `X-Immich-Token` (always the signed-in person)
+- Browser upload (when `COPYPARTY_URL` is set): `GET /upload` (page), `POST|DELETE /api/session` (Immich sign-in),
+  `GET /api/upload/me`, `POST|DELETE /api/upload/login` (the person's copyparty password, write-only), `PUT /api/upload/settings`,
+  `POST /api/upload/plan` (rounds: byte ranges asked, then `{v:1, groups}`), `GET /api/upload/ls?folder=`,
+  `POST /api/upload/handshake`, `POST /api/upload/chunk`, `POST /api/upload/status`, `GET|POST /api/upload/receipts`.
+  Header `X-Immich-Token` (the signed-in person only), or the bridge token with `user`
 - `GET /healthz` — liveness (open)
 - `GET /` — the web page (the page itself is public; all data behind it needs the token)
 - `GET|PUT /api/config`, `POST /api/config/reset`, `GET /api/fs?path=`, `GET /api/logs`,

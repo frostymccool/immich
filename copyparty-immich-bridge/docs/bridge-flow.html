@@ -83,7 +83,7 @@
 <body>
 <main>
   <h1>copyparty → Immich bridge: how it works</h1>
-  <p class="sub">Four flows. Pick a tab, press play (or step through). Click any box to jump to the step that uses it.</p>
+  <p class="sub">Five flows. Pick a tab, press play (or step through). Click any box to jump to the step that uses it.</p>
 
   <div class="tabs" role="tablist" id="tabs"></div>
 
@@ -234,6 +234,32 @@
         { t: 'See it in Status and Logs', d: 'The Status tab (and the phone app tile) show the new watch folders and counts. The Logs tab has a live tail with a level and text filter, and Download log saves the buffered lines as a .log file for debugging.', nodes: ['c8', 'c9'], edges: [['c8', 'c9']] },
         { t: 'What can’t be changed here, and why', d: 'The Immich address and API key, the port, worker count and which host folders are mounted live in the compose files. A container cannot see the host disk beyond what is mounted into it, so the folder picker can only show mounted folders; adding a different host folder means a new mount via the installer. Reset to installer defaults removes everything saved on the page.', nodes: ['c9', 'c10'], edges: [['c9', 'c10']] }
       ]
+    },
+    {
+      name: '5 · Browser upload',
+      h: 470,
+      nodes: [
+        n('b1', 20, 30, 'user', 'Open /upload', 'on the https name,', 'sign in with Immich'),
+        n('b2', 235, 30, 'br', 'POST /api/session', 'Immich checks the', 'password; token to page'),
+        n('b3', 450, 30, 'user', 'Pick or drop', 'files, folders, or', '"allow deleting"'),
+        n('b4', 735, 30, 'br', 'Plan in rounds', 'only the bytes asked;', 'the app’s folder names'),
+        n('b5', 735, 200, 'user', 'Web Worker', 'chunk ids (sha512),', 'parallel chunks'),
+        n('b6', 520, 200, 'br', 'up2k proxy', 'own login, pinned path,', 'client address'),
+        n('b7', 305, 200, 'cp', 'copyparty', 'the person’s volume,', 'checks every chunk'),
+        n('b8', 90, 200, 'st', 'receipts.db', 'written when copyparty', 'confirms the file'),
+        n('b9', 305, 350, 'im', 'Immich', 'imported as usual,', 'then corrected'),
+        n('b10', 520, 350, 'user', 'Delete or list', 'desktop: re-read, delete;', 'phones: safe list')
+      ],
+      steps: [
+        { t: 'Sign in as yourself', d: 'The page works only on the bridge’s https address (browsers compute the file checks only in a secure page). You sign in with your Immich email and password; the bridge passes them to Immich and gives the page Immich’s access token. It keeps neither. The first time, the page also asks for your copyparty password, checked with one request and kept by the bridge, never shown again.', nodes: ['b1', 'b2'], edges: [['b1', 'b2']] },
+        { t: 'Pick or drop', d: 'Files…, Folder…, or drag files and folders onto the page. Desktop Chrome/Edge also offer Folder (allow deleting)…, which lets the page delete originals later.', nodes: ['b2', 'b3'], edges: [['b2', 'b3']] },
+        { t: 'The same plan as the app', d: 'The page sends names, sizes and dates. The bridge groups them like the phone app and asks for just the bytes it needs to read the camera and day (a photo’s header, a few pieces of an Insta360 trailer), never whole files. Each group gets the app’s folder name with alternatives; groups already on copyparty start unticked.', nodes: ['b3', 'b4'], edges: [['b3', 'b4']] },
+        { t: 'Hashing and chunks in a Web Worker', d: 'For each file the worker reads one chunk at a time (copyparty’s exact chunk size) and computes its id. It then handshakes and sends only the chunks copyparty asks for, several at once, with the app’s network waiter and stall watch.', nodes: ['b4', 'b5'], edges: [['b4', 'b5']] },
+        { t: 'The bridge speaks up2k for the page', d: 'Every call goes to the bridge, which forwards it with THAT person’s copyparty login, refuses any path outside their own folder, sends the real client address so copyparty’s bans land on the right device, and stops at the first refused login.', nodes: ['b5', 'b6', 'b7'], edges: [['b5', 'b6'], ['b6', 'b7']] },
+        { t: 'Confirmed, then a receipt', d: 'When a handshake needs nothing more, copyparty holds exactly those chunks. Only then does the bridge write the receipt (the app’s columns). A file that was already there needs nothing at the first handshake and gets no confirm, so no duplicate name.', nodes: ['b7', 'b8'], edges: [['b7', 'b8']] },
+        { t: 'Into Immich', d: 'copyparty’s hook tells the bridge, which imports the file as always. The page follows each file: on copyparty (verified) → seen by the bridge → in Immich → corrected.', nodes: ['b7', 'b9'], edges: [['b7', 'b9']] },
+        { t: 'Deleting originals, or a list', d: 'Desktop Chrome/Edge with “allow deleting”: once the file is in Immich, the page reads the original again, every chunk id must match the receipt (the bridge checks too) and the file must be unchanged; only then is it deleted. Phones and other browsers get a safe-to-delete list.', nodes: ['b9', 'b10'], edges: [['b9', 'b10']] }
+      ]
     }
   ];
 
@@ -286,6 +312,16 @@
       [['Bridge log, seconds after pressing Save (real output)', '09:03:07 INFO settings changed: sweep_interval, watch_dirs\n09:03:07 INFO queued (sweep): /w/Trips/Old/2019/IMG_0007.JPG\n09:03:07 INFO sweep queued 1 file(s)\n09:03:07 INFO imported: IMG_0007.JPG -> asset asset-5']],
       [['Logs tab', 'ui-logs.png', 'img'], ['Download log button saves', 'immich-bridge-2026-10-26T09-03-10-202Z.log']],
       [['Rows on the page that are read-only', 'Immich address          http://192.168.1.50:2283\nImmich API key          set (hidden)\nWeb/hook port           8099\nImport workers          1\nFolders this page may browse   /w\n\nTo change the port:  curl … | BRIDGE_PORT=9000 bash\nTo allow move/delete: curl … | WRITABLE=1 bash\nTo undo page edits:   press "Reset to installer defaults"']]
+    ],
+    [
+      [['Address bar', 'https://bridge.example.com/upload'], ['On a plain http address the page says', 'Open this page on the bridge\'s https address\nUploading needs a secure page (the browser only computes the file checks there).'], ['POST /api/session → 200', '{"token": "EXAMPLE-NOT-A-REAL-TOKEN", "user": "alice", "name": "Alice"}'], ['Wrong password', 'Immich did not accept that email and password. Accounts that sign in through another service (OAuth) have no password here.']],
+      [['What you see', 'Drop files or folders here\n[ Files… ]  [ Folder… ]  [ Folder (allow deleting)… ]']],
+      [['Round 1 → the bridge asks', '{"plan_id": "…", "need": [{"id": "0", "pos": 3141554, "len": 4096},\n                          {"id": "2", "pos": 0, "len": 262144}]}'], ['Final answer (abridged)', '{"v": 1, "groups": [{"folder": "Lisbon 2026-05-02 X4",\n  "alternatives": ["Test County 2026-05-02 X4", "2026-05-02 X4"],\n  "files": [{"name": "VID_20260502_143012_00_057.insv"}, {"name": "LRV_20260502_143012_01_057.lrv"}]}]}'], ['On screen', '☑ DCIM  2 files · 3.2 MB\n  → [ Lisbon 2026-05-02 X4 ▾ ]\n☐ DCIM  1 file · 49 KB   IMG_0001.jpg (already there)']],
+      [['Handshake (through the bridge)', 'POST /api/upload/handshake\n{"folder": "Lisbon 2026-05-02 X4", "name": "VID_…_057.insv", "size": 3145806, "lmod": 1777700000,\n "hash": ["lRzC…", "9fQe…", "x0aB…", "Tt2u…"]}\n← {"wark": "…", "need": ["9fQe…", "Tt2u…"], "chunk_size": 1048576}'], ['The file line', 'VID_20260502_143012_00_057.insv · 3.0 MB → /Lisbon 2026-05-02 X4\nUploading 62% · 1.9 MB / 3.0 MB · 4.1 MB/s · about 1 s left']],
+      [['What copyparty receives', 'POST /alice/Lisbon%202026-05-02%20X4/\nAuthorization: Basic <alice\'s own login>\nX-Forwarded-For: 192.0.2.23        ← the phone, not the bridge'], ['Refused by the bridge (nothing sent)', '{"folder": "../bob"} → 400 "folder must be relative to your own upload folder"']],
+      [['Last handshake → done', '← {"need": [], "complete": true, "receipt": 17}'], ['receipts.db row', 'id 17 · alice · /alice/Lisbon 2026-05-02 X4/VID_…_057.insv · 3145806 B · 4 chunk ids · source_checked 0']],
+      [['The same line, a minute later', 'Uploaded and checked chunk by chunk\n✓ on copyparty (verified)   ✓ seen by the bridge   ✓ in Immich']],
+      [['Desktop, delete on', 'Uploaded and checked chunk by chunk · original deleted (checked: it matched the upload)\nGX010011.MP4 · Original kept: the original no longer matches what was uploaded, so it was kept'], ['Phone: Safe to delete from your device', 'DCIM/\n  IMG_0001.jpg\n  LRV_20260502_143012_01_057.lrv\n  VID_20260502_143012_00_057.insv\n[ Copy ]  [ Download as text ]']]
     ]
   ];
 

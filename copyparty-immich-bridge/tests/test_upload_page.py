@@ -1,0 +1,300 @@
+"""The upload page in a real headless Chromium against a real copyparty 1.20.26 (skipped without Playwright's
+Chromium or copyparty). Synthetic files only."""
+
+from __future__ import annotations
+
+import os
+import re
+import time
+
+import pytest
+
+from bridge.upload_proxy import chunk_id, up2k_chunksize
+from tests.test_upload_plan import insta360_trailer, jpeg_with_exif
+from tests.test_upload_proxy import HAVE_COPYPARTY, MiB, cp, ids_of, proxy, send_all, site  # noqa: F401 (fixtures)
+
+try:
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as _p:
+        _b = _p.chromium.launch()
+        _b.close()
+    HAVE_CHROMIUM = True
+except Exception:  # pragma: no cover - no browser in this environment
+    HAVE_CHROMIUM = False
+
+pytestmark = pytest.mark.skipif(not (HAVE_CHROMIUM and HAVE_COPYPARTY), reason="needs Playwright Chromium and copyparty")
+
+
+@pytest.fixture
+def browser():
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        yield b
+        b.close()
+
+
+@pytest.fixture
+def page(browser, site):
+    ctx = browser.new_context(viewport={"width": 1000, "height": 900})
+    pg = ctx.new_page()
+    pg.errors = []
+    pg.on("pageerror", lambda e: pg.errors.append(str(e)))
+    yield pg
+    ctx.close()
+
+
+def sign_in(page, site, cp_password="apw"):
+    page.goto(site.base + "/upload")
+    page.fill("#email", "alice@example.test")
+    page.fill("#password", "pw-a")
+    page.click("#signinForm button[type=submit]")
+    page.wait_for_selector("#cplogin:not(.hidden), #app:not(.hidden)")
+    if page.is_visible("#cplogin"):
+        page.fill("#cpPw", cp_password)
+        page.click("#cpForm button[type=submit]")
+
+
+def camera_files(tmp_path):
+    d = tmp_path / "card" / "DCIM"
+    d.mkdir(parents=True)
+    vid = d / "VID_20260502_143012_00_057.insv"
+    vid.write_bytes(os.urandom(3 * MiB) + insta360_trailer("Insta360 X4", "TESTSERIAL0001"))
+    lrv = d / "LRV_20260502_143012_01_057.lrv"
+    lrv.write_bytes(os.urandom(200_000))
+    img = d / "IMG_20260502_150000_00_001.jpg"
+    img.write_bytes(jpeg_with_exif() + os.urandom(50_000))
+    return [vid, lrv, img]
+
+
+def wait_done(page, n, timeout=60):
+    page.wait_for_function(f"document.getElementById('runSum').textContent.indexOf('{n} done') === 0", timeout=timeout * 1000)
+
+
+def test_the_worker_hashes_exactly_like_copyparty(page, site):
+    page.goto(site.base + "/upload")
+    sizes = [0, 1, MiB, MiB + 1, 300 * MiB, 7 * 1024 * MiB, 200 * 1024 * MiB]
+    got = page.evaluate("""(sizes) => new Promise(res => {
+        const w = new Worker('/upload/worker.js');
+        const enc = new TextEncoder();
+        w.onmessage = e => res(e.data);
+        w.postMessage({t: 'selftest', sizes, blobs: [new Blob([enc.encode('hello')]), new Blob([new Uint8Array(70000).fill(7)])]});
+    })""", sizes)
+    assert got["sizes"] == [up2k_chunksize(s) for s in sizes]
+    assert got["ids"] == [chunk_id(b"hello"), chunk_id(bytes([7]) * 70000)]
+
+
+def test_sign_in_pick_plan_upload_and_follow_into_immich(page, site, tmp_path):
+    files = camera_files(tmp_path)
+    sign_in(page, site)
+    page.wait_for_selector("#app:not(.hidden)")
+    page.set_input_files("#fileIn", [str(f) for f in files])
+    page.wait_for_selector("#groups select")
+    assert page.input_value("#groups select") == "2026-05-02 X4"  # the app's name: day from the file, camera from the trailer
+    page.click("#go")
+    wait_done(page, 3)
+    out = site.cp.a / "2026-05-02 X4"
+    assert sorted(os.listdir(out)) == sorted(f.name for f in files)
+    for f in files:
+        assert (out / f.name).read_bytes() == f.read_bytes()
+    # the bridge reports them imported: each line reaches "in Immich" and the safe-to-delete list appears
+    site.routes.status_of = lambda uid, rel, size: {"stage": "imported", "detail": "", "immich_type": True}
+    page.wait_for_selector("#safeCard:not(.hidden)", timeout=30000)
+    assert "in Immich" in page.inner_text("#files")
+    assert all(f.name in page.input_value("#safeList") for f in files)
+    assert not page.errors
+
+
+def test_files_already_on_the_server_start_unticked_and_need_no_upload(page, site, tmp_path):
+    files = camera_files(tmp_path)
+    sign_in(page, site)
+    page.set_input_files("#fileIn", [str(f) for f in files])
+    page.wait_for_selector("#groups select")
+    page.click("#go")
+    wait_done(page, 3)
+    page.reload()
+    page.wait_for_selector("#app:not(.hidden)")
+    page.set_input_files("#fileIn", [str(f) for f in files])
+    page.wait_for_function("document.getElementById('planNote').textContent.indexOf('already on the server') >= 0")
+    assert page.is_checked("#groups input[type=checkbox]") is False
+    assert sorted(os.listdir(site.cp.a / "2026-05-02 X4")) == sorted(f.name for f in files)  # no duplicate names
+
+
+def test_resume_sends_only_the_missing_chunks(page, site, tmp_path):
+    data = os.urandom(6 * MiB)
+    f = tmp_path / "GX010001.MP4"
+    f.write_bytes(data)
+    os.utime(f, (1_700_000_000, 1_700_000_000))
+    # an earlier upload of the same file stopped after 2 of 6 chunks (folder = what the page will choose)
+    site.proxy.save_login("alice", "127.0.0.9", "alice", "apw", "/alice")
+    folder = time.strftime("%Y-%m-%d", time.localtime(1_700_000_000)) + " Camera"
+    hs = site.proxy.handshake("alice", "127.0.0.9", {"folder": folder, "name": f.name, "size": len(data), "lmod": 1_700_000_000, "hash": ids_of(data)})
+    send_all(site.proxy, "alice", data, hs["need"][:2], hs["wark"])
+    before = len(site.proxy.http_log.sent)
+    sign_in(page, site)
+    page.wait_for_selector("#app:not(.hidden)")
+    page.set_input_files("#fileIn", [str(f)])
+    page.wait_for_selector("#groups select")
+    assert page.input_value("#groups select") == folder
+    page.click("#go")
+    wait_done(page, 1)
+    chunk_posts = [h for m, u, h in site.proxy.http_log.sent[before:] if m == "POST" and "X-Up2k-Hash" in h]
+    assert len(chunk_posts) == 4
+    assert (site.cp.a / folder / f.name).read_bytes() == data
+
+
+def test_a_network_drop_waits_and_resumes_by_itself(page, site, tmp_path):
+    data = os.urandom(3 * MiB)
+    f = tmp_path / "GX010002.MP4"
+    f.write_bytes(data)
+    dropped = {"n": 0}
+
+    def flaky(route):
+        if dropped["n"] < 2:
+            dropped["n"] += 1
+            route.abort("internetdisconnected")
+        else:
+            route.continue_()
+
+    page.context.route(re.compile(r".*/api/upload/chunk.*"), flaky)
+    sign_in(page, site)
+    page.wait_for_selector("#app:not(.hidden)")
+    page.set_input_files("#fileIn", [str(f)])
+    page.wait_for_selector("#groups select")
+    page.click("#go")
+    page.wait_for_function("document.getElementById('runBanner').textContent.indexOf('Waiting for the network') === 0", timeout=20000)
+    wait_done(page, 1, timeout=90)
+    assert dropped["n"] == 2
+    folder = os.listdir(site.cp.a)[0]
+    assert (site.cp.a / folder / f.name).read_bytes() == data
+
+
+def test_a_wrong_copyparty_password_costs_one_request_and_asks_again(page, site):
+    sign_in(page, site, cp_password="wrong")
+    page.wait_for_selector("#cpErr:not(.hidden)")
+    assert "did not accept" in page.inner_text("#cpErr")
+    assert len(site.proxy.http_log.sent) == 1
+    page.fill("#cpPw", "apw")
+    page.click("#cpForm button[type=submit]")
+    page.wait_for_selector("#app:not(.hidden)")
+
+
+def test_desktop_delete_removes_only_checked_originals_and_keeps_a_changed_one(page, site):
+    sign_in(page, site)
+    page.wait_for_selector("#app:not(.hidden)")
+    page.evaluate("""async () => {
+        const root = await navigator.storage.getDirectory();
+        const card = await root.getDirectoryHandle('card', {create: true});
+        for (const [name, n] of [['GX010010.MP4', 2100000], ['GX010011.MP4', 1500000]]) {
+            const h = await card.getFileHandle(name, {create: true});
+            const w = await h.createWritable();
+            const b = new Uint8Array(n); for (let i = 0; i < n; i++) { b[i] = (i * 7 + n) & 255; }
+            await w.write(b); await w.close();
+        }
+        window.__card = card;
+        await window.__bridgeUploadTest.takeDirectory(card);
+    }""")
+    page.wait_for_selector("#groups select")
+    assert page.is_visible("#optDelete")
+    page.check("#optDelete")
+    page.click("#go")
+    wait_done(page, 2)
+    # one original is changed after the upload: it must be kept
+    page.evaluate("""async () => { const h = await window.__card.getFileHandle('GX010011.MP4');
+        const w = await h.createWritable({keepExistingData: true}); await w.write({type: 'write', position: 0, data: new Uint8Array([1, 2, 3])}); await w.close(); }""")
+    site.routes.status_of = lambda uid, rel, size: {"stage": "imported", "detail": "", "immich_type": True}
+    page.wait_for_function("document.getElementById('files').textContent.indexOf('original deleted') >= 0", timeout=30000)
+    page.wait_for_function("document.getElementById('files').textContent.indexOf('Original kept') >= 0", timeout=30000)
+    left = page.evaluate("async () => { const out = []; for await (const k of window.__card.keys()) { out.push(k); } return out; }")
+    assert left == ["GX010011.MP4"]
+    recs = {r["filename"]: r for r in site.proxy.receipts.list("alice")}
+    assert recs["GX010010.MP4"]["source_deleted"] == 1 and recs["GX010010.MP4"]["source_checked"] == 1
+    assert recs["GX010011.MP4"]["source_deleted"] == 0
+    kept = [l for l in page.inner_text("#files").split("\n") if "Original kept" in l]
+    print("KEPT:", kept)
+    assert kept and ("changed" in kept[0] or "no longer matches" in kept[0])
+
+
+def test_delete_waits_for_immich(page, site):
+    """Safe = on copyparty AND (in Immich, or a type Immich does not take). Until then nothing is deleted."""
+    sign_in(page, site)
+    page.wait_for_selector("#app:not(.hidden)")
+    page.evaluate("""async () => {
+        const root = await navigator.storage.getDirectory();
+        const card = await root.getDirectoryHandle('card2', {create: true});
+        const h = await card.getFileHandle('GX010020.MP4', {create: true});
+        const w = await h.createWritable(); await w.write(new Uint8Array(300000).fill(9)); await w.close();
+        window.__card = card; await window.__bridgeUploadTest.takeDirectory(card);
+    }""")
+    page.wait_for_selector("#groups select")
+    page.check("#optDelete")
+    page.click("#go")
+    wait_done(page, 1)
+    site.routes.status_of = lambda uid, rel, size: {"stage": "on_nas", "detail": "", "immich_type": True}
+    time.sleep(5)
+    left = page.evaluate("async () => { const out = []; for await (const k of window.__card.keys()) { out.push(k); } return out; }")
+    assert left == ["GX010020.MP4"]
+
+
+@pytest.mark.parametrize("width", [360, 554, 820, 1090])
+def test_the_page_fits_phone_widths(browser, site, tmp_path, width):
+    files = camera_files(tmp_path)
+    ctx = browser.new_context(viewport={"width": width, "height": 800})
+    pg = ctx.new_page()
+    sign_in(pg, site)
+    pg.wait_for_selector("#app:not(.hidden)")
+    pg.set_input_files("#fileIn", [str(f) for f in files])
+    pg.wait_for_selector("#groups select")
+    pg.click("#go")
+    wait_done(pg, 3)
+    pg.evaluate("document.getElementById('setCard').open = true")
+    fits = pg.evaluate("""() => { const w = document.documentElement.clientWidth;
+        const wide = [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > w + 1 && e.offsetParent !== null)
+            .map(e => e.tagName + '#' + e.id + '.' + e.className);
+        return {scroll: document.documentElement.scrollWidth, client: w, wide: wide.slice(0, 5)}; }""")
+    assert fits["scroll"] <= fits["client"], fits
+    assert not fits["wide"], fits
+    ctx.close()
+
+
+def test_the_admin_uploads_for_the_chosen_person_with_the_bridge_token(page, site, tmp_path):
+    f = tmp_path / "GX010030.MP4"
+    f.write_bytes(os.urandom(100_000))
+    page.goto(site.base + "/upload")
+    page.evaluate("localStorage.setItem('bridgeToken', 'admin-token')")
+    page.goto(site.base + "/upload?user=bob")
+    page.wait_for_selector("#cplogin:not(.hidden)")
+    assert "Bob" in page.inner_text("#who") and page.inner_text("#cpVol") == "/bob"
+    page.fill("#cpPw", "bpw")
+    page.click("#cpForm button[type=submit]")
+    page.wait_for_selector("#app:not(.hidden)")
+    page.set_input_files("#fileIn", [str(f)])
+    page.wait_for_selector("#groups select")
+    page.click("#go")
+    wait_done(page, 1)
+    folder = os.listdir(site.cp.b)[0]
+    assert (site.cp.b / folder / f.name).read_bytes() == f.read_bytes() and not os.listdir(site.cp.a)
+
+
+def test_screenshots_for_review(browser, site, tmp_path):
+    """Not an assertion test: saves screenshots of the page mid-run (phone and desktop) into the pytest tmp folder."""
+    out = os.environ.get("UPLOAD_SHOTS")
+    if not out:
+        pytest.skip("set UPLOAD_SHOTS=<folder> to save screenshots")
+    for w in (360, 1000):
+        (tmp_path / str(w)).mkdir()
+        files = camera_files(tmp_path / str(w))
+        ctx = browser.new_context(viewport={"width": w, "height": 1400})
+        pg = ctx.new_page()
+        sign_in(pg, site)
+        pg.wait_for_selector("#app:not(.hidden)")
+        pg.set_input_files("#fileIn", [str(f) for f in files])
+        pg.wait_for_selector("#groups select")
+        pg.screenshot(path=os.path.join(out, f"plan-{w}.png"), full_page=True)
+        pg.click("#go")
+        wait_done(pg, 3)
+        site.routes.status_of = lambda uid, rel, size: {"stage": "imported", "detail": "", "immich_type": True}
+        pg.wait_for_selector("#safeCard:not(.hidden)", timeout=30000)
+        pg.screenshot(path=os.path.join(out, f"done-{w}.png"), full_page=True)
+        site.routes.status_of = None
+        ctx.close()

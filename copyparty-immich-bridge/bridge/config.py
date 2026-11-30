@@ -123,6 +123,12 @@ class Config:
     upload_timeout: int = 1800
     log_level: str = "INFO"
     build: str = ""  # commit + date of the installed source, set by the installer (BRIDGE_BUILD)
+    # Browser uploads (page -> bridge -> copyparty up2k). Empty COPYPARTY_URL = the upload feature is off. Use the
+    # address copyparty sees as the bridge's own (the shared docker network, e.g. http://copyparty:3923).
+    copyparty_url: str = ""
+    copyparty_verify_tls: bool = True
+    # Reverse proxies whose X-Forwarded-For is believed (addresses or networks, e.g. the HTTPS front door).
+    trusted_proxies: list[str] = field(default_factory=list)
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> "Config":
@@ -232,6 +238,9 @@ class Config:
             upload_timeout=_int("UPLOAD_TIMEOUT", 1800, minimum=60),
             log_level=e.get("LOG_LEVEL", "INFO").strip().upper() or "INFO",
             build=e.get("BRIDGE_BUILD", "").strip()[:60],
+            copyparty_url=e.get("COPYPARTY_URL", "").strip().rstrip("/"),
+            copyparty_verify_tls=e.get("COPYPARTY_VERIFY_TLS", "true").strip().lower() not in ("0", "false", "no"),
+            trusted_proxies=[p for p in e.get("TRUSTED_PROXIES", "").replace(",", " ").split() if p],  # IPv6 has colons
         )
 
     def map_source_path(self, source: str, ap: str) -> str | None:

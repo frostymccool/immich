@@ -225,6 +225,29 @@ else
   PEOPLE_LINE="      # PEOPLE_ROOT: not set (folder-per-person switches on by itself when firstname-<immich id> folders appear in the data folder)"
 fi
 
+# --- browser uploads (optional) -------------------------------------------------------
+# UPLOADS=1 switches on the Upload page (browser -> bridge -> copyparty, each person with their own copyparty login).
+# The bridge reaches copyparty by its service name on this compose project's network. TRUSTED_PROXIES = the HTTPS
+# front door (reverse proxy) whose X-Forwarded-For the bridge believes, so copyparty's bans land on the real client;
+# give copyparty's own xff-src this project's network too. Both are remembered; UPLOADS=0 / TRUSTED_PROXIES=none forget.
+UPLOADS_GIVEN="${UPLOADS:-}"; prev_cp_url=""; prev_trusted=""
+if [ -f "$OVERRIDE" ] && grep -qF "$MARKER" "$OVERRIDE"; then
+  prev_cp_url="$(sed -n 's/^[[:space:]]*COPYPARTY_URL:[[:space:]]*//p' "$OVERRIDE" | head -n1)"
+  prev_trusted="$(sed -n 's/^[[:space:]]*TRUSTED_PROXIES:[[:space:]]*//p' "$OVERRIDE" | head -n1 | tr -d '"')"
+fi
+if [ -z "$UPLOADS_GIVEN" ]; then if [ -n "$prev_cp_url" ]; then UPLOADS=1; else UPLOADS=0; fi; fi
+[ -n "${TRUSTED_PROXIES:-}" ] || TRUSTED_PROXIES="$prev_trusted"
+[ "$TRUSTED_PROXIES" != "none" ] || TRUSTED_PROXIES=""
+[[ "$TRUSTED_PROXIES" =~ ^[0-9A-Fa-f.:/,\ ]*$ ]] || die "TRUSTED_PROXIES must be addresses or networks (for example 192.0.2.10 or 192.0.2.0/24)"
+COPYPARTY_PORT="${COPYPARTY_PORT:-3923}"
+[[ "$COPYPARTY_PORT" =~ ^[0-9]+$ ]] || die "COPYPARTY_PORT must be a number"
+UPLOAD_LINES=""
+if [ "$UPLOADS" = "1" ]; then
+  UPLOAD_LINES="      COPYPARTY_URL: http://$CONTAINER:$COPYPARTY_PORT"
+  [ -z "$TRUSTED_PROXIES" ] || UPLOAD_LINES="$UPLOAD_LINES
+      TRUSTED_PROXIES: \"$TRUSTED_PROXIES\""
+fi
+
 # --- more copyparty containers (optional) ---------------------------------------------
 # Each one's data folder is mounted at /cp/<name>. Two copyparty containers can both call their volume /w, so the
 # bridge is told how to translate each one's hook paths (SOURCE_MAPS, matched by the IMMICH_BRIDGE_SOURCE name).
@@ -392,6 +415,7 @@ $PRIORITY_LINE
 $EXTRA_MAPS_LINE
 $PEOPLE_LINE
 $ML_ENV_LINE
+$UPLOAD_LINES
       BRIDGE_BUILD: "$BUILD_ID"
       BRIDGE_BRANCH: "$BRANCH"
     volumes:
@@ -435,6 +459,12 @@ say "Installed"
 echo "Watching:        $WATCH"
 echo "Imported first:  ${PRIORITY:-nothing in particular}"
 if [ "$HOOK" = "1" ]; then echo "Instant import:  on (copyparty hook)"; else echo "Instant import:  off (the sweep checks every 15 minutes)"; fi
+if [ "$UPLOADS" = "1" ]; then
+  echo "Browser upload:  on, at /upload on the bridge's HTTPS name (a plain http:// address can't upload)."
+  [ -n "$TRUSTED_PROXIES" ] || echo "                 TRUSTED_PROXIES is not set: behind an HTTPS reverse proxy, set it to the proxy's address."
+else
+  echo "Browser upload:  off (re-run with UPLOADS=1 to switch it on)"
+fi
 if [ -n "$PEOPLE_ROOT" ]; then
   echo "Folder per person: on. Open the People tab, pick a name, paste that person's Immich API key."
   echo "                   The bridge checks the key belongs to the account id in the folder name; a folder"

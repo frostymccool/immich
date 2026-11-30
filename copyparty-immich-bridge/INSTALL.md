@@ -260,6 +260,26 @@ The bridge itself only speaks plain HTTP on its port. If you put a LAN reverse p
 - The proxy needs no special settings (no websockets); pass the `X-Bridge-Token` header through unchanged.
 - Your real domain and addresses belong in your proxy config only, never in this repository.
 
+## Browser upload
+
+The bridge can serve an upload page (`/upload`, see README "Browser upload"). Off by default. To switch it on:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/frostymccool/immich/feature/copyparty-up2k-import/copyparty-immich-bridge/install.sh | UPLOADS=1 TRUSTED_PROXIES=192.0.2.10 bash
+```
+
+- `UPLOADS=1` writes `COPYPARTY_URL=http://<copyparty service>:3923` (the bridge reaches copyparty over the compose
+  project's own Docker network; `COPYPARTY_PORT=` if copyparty listens elsewhere inside its container). Remembered by
+  re-runs and `update-bridge.sh`; `UPLOADS=0` switches it off.
+- `TRUSTED_PROXIES` = the address of your HTTPS reverse proxy (see "Using an HTTPS name"). The page only uploads over
+  https, and the bridge believes `X-Forwarded-For` only from this address. `TRUSTED_PROXIES=none` forgets it.
+- **copyparty must trust the bridge's forwarded address**, or every person shares the bridge's address and one person's
+  wrong passwords get everyone banned for a day. In `copyparty.conf` (`[global]`), add the compose network to
+  `xff-src` next to your proxy, for example `xff-src: 192.0.2.10, <that network>/16` (`docker network inspect
+  <project>_default` shows the network), keep `rproxy: 1`, and restart copyparty.
+- Each person needs a copyparty login that can write to their own volume. The page asks for it once and the bridge
+  keeps it in `/data/uploads.json` (readable only by the bridge). Receipts of browser uploads are in `/data/receipts.db`.
+
 ## Update, remove, options
 
 | Want | Do |

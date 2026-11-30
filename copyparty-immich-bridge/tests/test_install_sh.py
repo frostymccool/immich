@@ -400,3 +400,28 @@ def test_writable_is_remembered_by_an_update_and_zero_turns_it_off(box):
     off = box.run(env={"WRITABLE": "0"})
     assert off.returncode == 0 and ":/w:ro" in box.override.read_text()
     assert box.run().returncode == 0 and ":/w:ro" in box.override.read_text()
+
+
+# ------------------------------------------------------- browser uploads (bridge-web-upload) --------------------------
+
+
+def test_uploads_are_off_unless_asked_and_on_when_asked_then_remembered(box):
+    r = box.run(env={"APP_FOLDER": "Work"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "COPYPARTY_URL" not in box.override.read_text() and "Browser upload:  off" in r.stdout
+    r = box.run(env={"UPLOADS": "1", "TRUSTED_PROXIES": "192.0.2.10"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    text = box.override.read_text()
+    assert "      COPYPARTY_URL: http://copyparty:3923\n" in text and '      TRUSTED_PROXIES: "192.0.2.10"\n' in text
+    assert "Browser upload:  on" in r.stdout
+    again = box.run()  # update-bridge.sh: no variables
+    assert again.returncode == 0 and box.override.read_text() == text
+    off = box.run(env={"UPLOADS": "0"})
+    assert off.returncode == 0 and "COPYPARTY_URL" not in box.override.read_text()
+
+
+def test_trusted_proxies_must_be_addresses(box):
+    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "TRUSTED_PROXIES": "evil\n      X: y"})
+    assert r.returncode != 0 and "TRUSTED_PROXIES must be addresses" in (r.stdout + r.stderr)
+    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "TRUSTED_PROXIES": "none"})
+    assert r.returncode == 0 and "TRUSTED_PROXIES" not in box.override.read_text().split("BRIDGE_BUILD")[0].split("COPYPARTY_URL")[1]

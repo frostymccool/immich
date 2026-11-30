@@ -41,6 +41,7 @@ from bridge.pressure import PRESSURE
 from bridge.scanner import is_within_dirs
 from bridge.settings import SettingsError, SettingsStore
 from bridge.state import StateStore
+from bridge.upload_api import UploadRoutes, query_of
 from bridge.users import MAIN_ID, UsersError
 from bridge.worker import ImportWorker
 
@@ -157,7 +158,7 @@ State (retained, refreshed at least every 60 s):
   ImmichBridge/state/links             JSON of imported shared links (counts only): imports, watching, link_ok,
                                        link_unreachable, link_failing, stopped, found_later, last_check, next_check,
                                        last_found_at (ISO-8601 UTC or "none")
-  ImmichBridge/state/summary           JSON with all of the above
+{UPLOAD_MQTT if cfg.copyparty_url else ''}  ImmichBridge/state/summary           JSON with all of the above
 Events (not retained):
   ImmichBridge/event                   JSON {{t, level, src, msg}}: backing off, resuming, new files found at a
                                        shared link, a shared link stopped working
@@ -180,6 +181,25 @@ GET  {page}/api/links          recent jobs, each with stages: downloaded, on_nas
                                checked, next_check (unix s), found_later, last_found, last_found_at, removed, watch_end
 POST {page}/api/links/watch    {{"id", "watch": true|false}} -> keep reading the link for new files, or stop
 POST {page}/api/links/check    {{"id"}} -> read the link again now (202; poll GET /api/links)
+""" + (UPLOAD_HTTP.format(page=page) if cfg.copyparty_url else "")
+
+
+UPLOAD_MQTT = """  ImmichBridge/state/uploads           JSON of browser uploads (counts only): people_uploading (last minute),
+                                       bytes_per_s, files_confirmed, chunks, bytes, failures, needs_password
+"""
+UPLOAD_HTTP = """
+## Browser uploads (a person signed in with Immich: X-Immich-Token; or the bridge token + user)
+GET  {page}/upload                  the upload page (needs the https address: browsers hash files only in a secure page)
+POST {page}/api/session             {{"email", "password"}} -> Immich access token for the page (never stored by the bridge)
+GET  {page}/api/upload/me           the person, their copyparty user/folder, password_set, needs_password, settings
+POST {page}/api/upload/plan         rounds: {{files}} -> {{need: byte ranges}} -> ... -> {{v:1, groups:[{{files, folder,
+                                    destination:{{path}}, alternatives, day, camera}}]}} (the phone app's folder names)
+POST {page}/api/upload/handshake    up2k handshake into the person's own copyparty folder (their own login, pinned path)
+POST {page}/api/upload/chunk        one up2k chunk (X-Up2k-Wark, X-Up2k-Hash), streamed to copyparty
+POST {page}/api/upload/status       {{"ids": [receipt ids]}} -> on_copyparty / on_nas / imported / duplicate / corrected /
+                                    not_taken / failed, and safe_to_delete
+GET  {page}/api/upload/receipts     the person's upload receipts (?pending=1: confirmed and original not deleted yet)
+Not for other agents: every call acts as the signed-in person.
 """
 
 
@@ -193,6 +213,7 @@ def make_handler(
     manager: UserManager | None = None,
     geofix: GeoFix | None = None,
     links: LinkImports | None = None,
+    uploads: UploadRoutes | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     tokens = TokenCheck(lambda: cfg.immich_url, lambda: cfg.verify_tls)
 
@@ -335,9 +356,10 @@ def make_handler(
             finally:
                 self._send_json = real  # type: ignore[method-assign]
 
-        def _immich_caller(self):
-            """(bridge uid, Immich user) of the X-Immich-Token sender; sends the error itself and returns None."""
-            token = self.headers.get("X-Immich-Token", "").strip()
+        def _immich_caller(self, token: str | None = None):
+            """(bridge uid, Immich user) of the X-Immich-Token sender (or of `token`); sends the error itself and
+            returns None."""
+            token = (token if token is not None else self.headers.get("X-Immich-Token", "")).strip()
             if not token:
                 self._send_json(401, {"error": "no token"})
                 return None
@@ -612,6 +634,8 @@ def make_handler(
             url = urlparse(self.path)
             route = url.path
             query = parse_qs(url.query)
+            if uploads is not None and uploads.handle(self, "GET", route, query):
+                return
 
             if route in ("/", "/ui", "/index.html"):
                 self._send_bytes(200, _load_ui(), "text/html; charset=utf-8")
@@ -685,6 +709,8 @@ def make_handler(
         # -- PUT / POST ------------------------------------------------------------
 
         def do_PUT(self) -> None:
+            if uploads is not None and uploads.handle(self, "PUT", *query_of(self.path)):
+                return
             if manager is not None and self.path.startswith("/api/users/"):
                 if not self._require_api():
                     return
@@ -720,6 +746,8 @@ def make_handler(
                 self._send_json(404, {"error": "not found"})
 
         def do_POST(self) -> None:
+            if uploads is not None and uploads.handle(self, "POST", *query_of(self.path)):
+                return
             if self.path == "/api/config/reset" and settings is not None:
                 if self._require_api():
                     try:
@@ -940,6 +968,8 @@ def make_handler(
                 self._send_json(500, {"error": "internal error; see the Logs tab"})
 
         def do_DELETE(self) -> None:
+            if uploads is not None and uploads.handle(self, "DELETE", *query_of(self.path)):
+                return
             if manager is None or not self.path.startswith("/api/users/"):
                 self._send_json(404, {"error": "not found"})
                 return
@@ -970,8 +1000,9 @@ def serve(
     manager: UserManager | None = None,
     geofix: GeoFix | None = None,
     links: LinkImports | None = None,
+    uploads: UploadRoutes | None = None,
 ) -> ThreadingHTTPServer:
-    handler = make_handler(cfg, state, worker, settings, logs, scan_now, manager, geofix, links)
+    handler = make_handler(cfg, state, worker, settings, logs, scan_now, manager, geofix, links, uploads)
     httpd = ThreadingHTTPServer((cfg.bind_host, cfg.bind_port), handler)
     log.info("listening on %s:%d", cfg.bind_host, cfg.bind_port)
     return httpd

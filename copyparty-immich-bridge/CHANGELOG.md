@@ -3,6 +3,25 @@
 Versions are shown in the page header, `GET /healthz`, the start-up log line and the phone app's bridge tile
 (header also shows the installed commit).
 
+## 0.14.0 - browser upload
+
+- New upload page `/upload` (switch on with `UPLOADS=1`; see README "Browser upload"): sign in with your Immich account,
+  pick or drop files and folders, and upload into your own copyparty folder from any browser on the home network or VPN.
+  The bridge speaks copyparty's up2k for the page with the person's own copyparty login (paths pinned to their volume,
+  chunks streamed and checked), then imports as usual.
+- The phone app's rules, ported: file grouping, `<Place> <YYYY-MM-DD> <Camera>` folder names with alternatives
+  (camera from EXIF or the Insta360 trailer, place from photo GPS or the person's own Immich photos that day), what is
+  already on the server, parallel connections, smallest first, pause/resume/stop/skip/retry, the network waiter and
+  stall watch, resume after a reload by picking the same files again (only missing chunks are sent).
+- Each file is followed from copyparty to Immich (and correction). Desktop Chrome/Edge can delete originals once they
+  are confirmed on copyparty, re-read and matched chunk by chunk, and in Immich; other browsers get a safe-to-delete
+  list. Receipts of browser uploads are kept by the bridge (`/data/receipts.db`, the app's receipt columns).
+- Copyparty bans: the bridge stops a person at the first refused login, allows 3 wrong copyparty passwords an hour,
+  pauses after 5 refusals in 2 minutes, and sends each client's own address (`TRUSTED_PROXIES`; copyparty's `xff-src`
+  must trust the bridge, see INSTALL.md).
+- MQTT `ImmichBridge/state/uploads` (counts only) and events; `/llms.txt` lists the upload endpoints when switched on.
+  The bridge page gets an Upload button; its sign-in screen links to the upload page.
+
 ## 0.13.0 - shared links stay watched for new files
 
 - Every imported shared link (Google Photos album, Drive folder) is read again every `LINK_RECHECK_HOURS` (6):

@@ -141,6 +141,7 @@
   <span class="grow"></span>
   <span class="muted hidden" id="acct" style="font-size:13px"></span>
   <button id="pause" class="hidden">Pause imports</button>
+  <button id="uploadBtn" class="hidden" title="Upload files into the selected person's folder">Upload</button>
   <button id="scan" class="primary hidden">Scan now</button>
 </header>
 
@@ -153,6 +154,7 @@
       <input name="username" type="text" autocomplete="username" value="immich-bridge" readonly tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px">
       <input id="tokenIn" name="password" type="password" placeholder="token" autocomplete="current-password">
       <p id="gateErr" class="errs hidden"></p>
+      <p id="gateUpload" class="muted hidden">Just uploading photos? <a href="/upload">Sign in with your Immich account</a>.</p>
       <p><button id="tokenGo" type="submit" class="primary">Sign in</button></p>
     </form>
   </div>
@@ -417,10 +419,17 @@
   function signOut(msg) {
     try { localStorage.removeItem('bridgeToken'); } catch (e) { /* ignore */ }
     token = ''; clearTimeout(pollT);
-    $('app').classList.add('hidden'); $('scan').classList.add('hidden'); $('pause').classList.add('hidden'); $('pausedPill').classList.add('hidden'); $('acct').classList.add('hidden'); $('userSel').classList.add('hidden'); $('gate').classList.remove('hidden');
+    $('app').classList.add('hidden'); $('scan').classList.add('hidden'); $('pause').classList.add('hidden'); $('pausedPill').classList.add('hidden'); $('uploadBtn').classList.add('hidden'); $('acct').classList.add('hidden'); $('userSel').classList.add('hidden'); $('gate').classList.remove('hidden');
     if (msg) { $('gateErr').textContent = msg; $('gateErr').classList.remove('hidden'); }
   }
+  // Browser uploads (bridge-web-upload): shown only when the bridge has them switched on
+  var uploadsOn = false;
+  fetch('/upload/app.js', { method: 'GET', cache: 'no-store' }).then(function (r) {
+    uploadsOn = r.ok; $('gateUpload').classList.toggle('hidden', !uploadsOn); if (uploadsOn && token && !$('app').classList.contains('hidden')) { $('uploadBtn').classList.remove('hidden'); }
+  }).catch(function () { /* off */ });
+  $('uploadBtn').onclick = function () { location.href = '/upload?user=' + encodeURIComponent(viewUser || 'main'); };
   function start() {
+    if (uploadsOn) { $('uploadBtn').classList.remove('hidden'); }
     $('gate').classList.add('hidden'); $('app').classList.remove('hidden'); $('scan').classList.remove('hidden'); $('pause').classList.remove('hidden');
     loadPeople().catch(function () { /* old bridge */ }).then(loadConfig).then(function () { refresh(); });
   }

@@ -23,6 +23,9 @@ from bridge.logbuffer import RingLogHandler
 from bridge.manager import UserManager
 from bridge.router import Router
 from bridge.server import serve
+from bridge.upload_api import UploadRoutes
+from bridge.upload_proxy import UploadProxy, UploadStore, parse_trusted
+from bridge.upload_receipts import Receipts
 from bridge.settings import SettingsStore
 from bridge.state import StateStore
 from bridge.scanner import is_within_dirs
@@ -165,6 +168,7 @@ def main() -> int:
     PRESSURE.start()
 
     links_box: list = []  # the link importer is made further down; MQTT may ask before that
+    uploads_box: list = []  # same for the browser-upload proxy
 
     def snapshot() -> dict:
         b = PRESSURE.describe()
@@ -178,6 +182,8 @@ def main() -> int:
                "state/backoff": "ON" if b["busy"] else "OFF", "state/backoff_reason": b["reason"] or "none",
                "state/backoff_until": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(b["until"])) if b["until"] else "none",
                "state/imported_total": str(counts.get("imported", 0)), "state/autofix": auto}
+        if uploads_box:
+            out["state/uploads"] = uploads_box[0].summary()
         if links_box:
             try:
                 out["state/links"] = links_box[0].summary()
@@ -243,7 +249,58 @@ def main() -> int:
                 log.exception("checking shared links for new files failed")
 
     threading.Thread(target=link_cleanup_loop, name="link-cleanup", daemon=True).start()
-    httpd = serve(cfg, state, worker, settings, logs, scan_now=wake_sweep.set, manager=manager, geofix=geofix, links=links)
+    uploads = None
+    if cfg.copyparty_url:
+        proxy = UploadProxy(cfg.copyparty_url, UploadStore(os.path.join(data_dir, "uploads.json")),
+                            verify_tls=cfg.copyparty_verify_tls, receipts=Receipts(os.path.join(data_dir, "receipts.db")))
+
+        def api_key_of(uid: str) -> str:
+            if uid == MAIN_ID:
+                return cfg.api_key
+            u = manager.users.get(uid)
+            return u.api_key if u else ""
+
+        def upload_status(uid: str, rel: str, size: int) -> dict:
+            """Where a browser upload is now, from the bridge's own records (see UploadRoutes._status)."""
+            rt = manager.runtime(uid)
+            ext = os.path.splitext(rel)[1].lstrip(".").lower()
+            immich_type = rt is None or ext in (rt.worker.allowed_extensions or set())
+            out = {"stage": "on_copyparty", "detail": "", "immich_type": immich_type}
+            for folder in manager.router.folders_of(uid):
+                path = os.path.normpath(os.path.join(folder, rel))
+                if not path.startswith(folder.rstrip("/") + "/"):
+                    continue
+                try:
+                    if os.path.getsize(path) != size:
+                        continue
+                except OSError:
+                    continue
+                out["stage"] = "on_nas"
+                rec = rt.state.get(path) if rt else None
+                if rec is None:
+                    return out
+                if rec.status in ("imported", "duplicate"):
+                    out["stage"] = rec.status
+                    stage = correction_of(uid, rec.asset_id) if rec.asset_id else None
+                    if stage == "done":
+                        out["stage"] = "corrected"
+                    elif stage:
+                        out["detail"] = "correction " + stage
+                elif rec.status == "skipped" and not immich_type:
+                    out["stage"], out["detail"] = "not_taken", rec.error or ""
+                elif rec.status in ("failed", "skipped"):
+                    out["stage"], out["detail"] = "failed", rec.error or rec.status
+                return out
+            return out
+
+        uploads_box.append(proxy)
+        proxy.event = lambda level, msg: (mqtt.event(level, msg), mqtt.refresh())
+        uploads = UploadRoutes(proxy, lambda: cfg.immich_url, lambda: cfg.verify_tls, parse_trusted(cfg.trusted_proxies),
+                               manager.describe, api_key_of=api_key_of, status_of=upload_status)
+        log.info("browser uploads on: copyparty at %s, trusted proxies %s", cfg.copyparty_url,
+                 ", ".join(cfg.trusted_proxies) or "none")
+    httpd = serve(cfg, state, worker, settings, logs, scan_now=wake_sweep.set, manager=manager, geofix=geofix, links=links,
+                  uploads=uploads)
 
     def shutdown(signum, frame) -> None:
         log.info("signal %d — shutting down", signum)
