@@ -42,6 +42,7 @@ from bridge.scanner import is_within_dirs
 from bridge.settings import SettingsError, SettingsStore
 from bridge.state import StateStore
 from bridge.upload_api import UploadRoutes, query_of
+from bridge import pwa
 from bridge.users import MAIN_ID, UsersError
 from bridge.worker import ImportWorker
 
@@ -635,6 +636,8 @@ def make_handler(
             route = url.path
             query = parse_qs(url.query)
             if uploads is not None and uploads.handle(self, "GET", route, query):
+                return
+            if pwa.handle(self, "GET", route, uploads is not None):
                 return
 
             if route in ("/", "/ui", "/index.html"):

@@ -183,7 +183,10 @@ def main() -> int:
                "state/backoff_until": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(b["until"])) if b["until"] else "none",
                "state/imported_total": str(counts.get("imported", 0)), "state/autofix": auto}
         if uploads_box:
-            out["state/uploads"] = uploads_box[0].summary()
+            try:
+                out["state/uploads"] = uploads_box[0].summary()
+            except Exception:  # never let a counter stop the MQTT thread (it catches only OSError/ValueError)
+                log.debug("upload summary unavailable", exc_info=True)
         if links_box:
             try:
                 out["state/links"] = links_box[0].summary()

@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Immich Bridge</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#3b6df0">
+<link rel="icon" href="/icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <style>
   :root {
     --bg: #f5f6f8; --panel: #ffffff; --text: #1c2129; --muted: #627083; --line: #d5dae2;
@@ -1734,5 +1738,6 @@
   }
 })();
 </script>
+<script>if ('serviceWorker' in navigator && window.isSecureContext) { navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).catch(function () { /* installable without it */ }); }</script>
 </body>
 </html>

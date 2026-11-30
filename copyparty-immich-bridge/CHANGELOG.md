@@ -3,6 +3,13 @@
 Versions are shown in the page header, `GET /healthz`, the start-up log line and the phone app's bridge tile
 (header also shows the installed commit).
 
+## 0.14.1 - install as an app, share to upload
+
+- The bridge installs as a web app (Chrome/Edge desktop, Chrome on Android): own window and icon, starting on the bridge
+  page, with an Upload shortcut. With browser upload on, Android's share sheet offers *Immich Bridge*: shared photos and
+  videos open on the upload page ready to plan. A service worker handles only that share; nothing is cached.
+- An error while counting browser uploads can no longer stop the bridge's MQTT publishing.
+
 ## 0.14.0 - browser upload
 
 - New upload page `/upload` (switch on with `UPLOADS=1`; see README "Browser upload"): sign in with your Immich account,

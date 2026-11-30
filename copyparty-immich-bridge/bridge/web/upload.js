@@ -18,6 +18,26 @@
   var rows = {};            // key -> {job, el, state, receipt, stage, ...}
   var canDelete = typeof window.showDirectoryPicker === 'function';
   var deleteThisRun = false;
+  // Android share target (PWA): Share -> Immich Bridge posts the files to /upload/share, the service worker keeps them
+  // and redirects here with ?share=1; the page asks the service worker for them and plans them once signed in.
+  var shareMode = params.get('share'), shared = null, shareLost = shareMode === 'lost';
+  if (shareMode) {
+    try { params.delete('share'); history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params.toString() : '')); } catch (e) { /* old browser */ }
+    if (shareMode === '1' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', function (e) {
+        if (!e.data || e.data.t !== 'share-files') { return; }
+        shared = e.data.files || [];
+        if (!shared.length) { shared = null; shareLost = true; }
+        deliverShare();
+      });
+      navigator.serviceWorker.ready.then(function (reg) { (navigator.serviceWorker.controller || reg.active).postMessage({ t: 'share-files' }); });
+    }
+  }
+  function deliverShare() {
+    if (!worker) { return; }   // not signed in yet: delivered once the upload screen is open
+    if (shareLost) { shareLost = false; banner('warn', 'Nothing arrived from the share. Open the app once, then share the files again.'); }
+    if (shared) { var list = shared.map(function (f) { return { file: f, rel: f.name }; }); shared = null; take(list); }
+  }
   var device = (navigator.userAgentData && navigator.userAgentData.platform) || (/Android/.test(navigator.userAgent) ? 'Android' : /iPhone|iPad/.test(navigator.userAgent) ? 'iOS' : 'browser');
 
   function el(tag, attrs, text) {
@@ -102,7 +122,7 @@
       fillSettings(j.settings);
       if (j.needs_password) { askPassword(); return; }
       show('cplogin', false); show('app', true);
-      startWorker(); checkResume();
+      startWorker(); checkResume(); deliverShare();
     }).catch(function (e) {
       if (e.status === 401 && !adminUser) { LS.del('immichUploadToken'); immichToken = ''; show('signin', true); show('app', false); }
       else if (e.status === 404 && e.kind === undefined) { show('signin', true); $('signinErr').textContent = 'This Immich account is not set up as a person on the bridge.'; show('signinErr', true); }
@@ -129,7 +149,7 @@
     ev.preventDefault(); show('cpErr', false);
     call('POST', '/api/upload/login', { password: $('cpPw').value, cp_user: $('cpUserIn').value.trim() }).then(function (j) {
       me = j; $('cpPw').value = ''; show('cplogin', false); show('app', true);
-      if (!worker) { startWorker(); checkResume(); } else { banner('', ''); worker.postMessage({ t: 'start' }); }
+      if (!worker) { startWorker(); checkResume(); deliverShare(); } else { banner('', ''); worker.postMessage({ t: 'start' }); }
     }).catch(function (e) { $('cpErr').textContent = e.message; show('cpErr', true); });
   };
   $('cpChange').onclick = function () { askPassword(); };

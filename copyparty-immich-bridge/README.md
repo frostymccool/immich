@@ -201,6 +201,15 @@ copyparty folder**; the bridge then imports it as usual. Switch it on with `UPLO
 The admin can upload for anyone: the bridge page's **Upload** button opens `/upload?user=<person>` with the bridge
 token (that person's copyparty login is still needed).
 
+### Install as an app
+
+On the https address, the bridge installs as a web app: Chrome on Android offers *Install app* (or menu → *Add to Home
+screen*), desktop Chrome/Edge show an install icon in the address bar. It opens in its own window with its own icon,
+starting on the bridge page; long-press the icon for *Upload*. With browser upload on, the app also appears in
+Android's **share sheet**: select photos or videos in Gallery or Files → Share → *Immich Bridge*, and they open on the
+upload page ready to plan (sign in first if asked). The app is the same page: uploads still pause when the phone is
+locked or you switch apps. A small service worker (`/sw.js`) handles only the share; nothing is cached.
+
 ## Fix locations (missing GPS / time zone)
 
 GoPro and Insta360 files often carry a clock time with no time zone and no GPS. The **Fix locations** tab
@@ -271,6 +280,9 @@ It also corrects wrong camera clocks:
   `POST /api/upload/plan` (rounds: byte ranges asked, then `{v:1, groups}`), `GET /api/upload/ls?folder=`,
   `POST /api/upload/handshake`, `POST /api/upload/chunk`, `POST /api/upload/status`, `GET|POST /api/upload/receipts`.
   Header `X-Immich-Token` (the signed-in person only), or the bridge token with `user`
+- `GET /manifest.webmanifest`, `GET /sw.js`, `GET /icons/*` — the installable web app (open; the manifest's share
+  target and Upload shortcut only when browser upload is on). `POST /upload/share` — Android share target (the
+  service worker catches it; without one the bridge answers 303 to `/upload?share=lost`)
 - `GET /healthz` — liveness (open)
 - `GET /` — the web page (the page itself is public; all data behind it needs the token)
 - `GET|PUT /api/config`, `POST /api/config/reset`, `GET /api/fs?path=`, `GET /api/logs`,

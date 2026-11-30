@@ -170,6 +170,14 @@ class UploadRoutes:
                 body = fh.read()
             h._send_bytes(200, body, ctype, {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"})
             return True
+        if method == "POST" and route == "/upload/share":
+            # only reached when the service worker did not catch the share (first visit, or the app not installed yet)
+            h.close_connection = True
+            h.send_response(303)
+            h.send_header("Location", "/upload?share=lost")
+            h.send_header("Content-Length", "0")
+            h.end_headers()
+            return True
         if not route.startswith("/api/upload/") and route != "/api/upload":
             return False
         if self.proxy is None:

@@ -298,3 +298,105 @@ def test_screenshots_for_review(browser, site, tmp_path):
         pg.screenshot(path=os.path.join(out, f"done-{w}.png"), full_page=True)
         site.routes.status_of = None
         ctx.close()
+
+
+# ------------------------------------------------------- the installable web app (PWA) + Android share target ---------
+
+
+@pytest.fixture
+def real_site(tmp_path, cp):
+    """The real server.py with uploads on (and a second one with uploads off)."""
+    import threading
+
+    from bridge.config import Config
+    from bridge.server import serve
+    from bridge.state import StateStore
+    from bridge.upload_api import UploadRoutes
+    from bridge.upload_proxy import UploadProxy, UploadStore
+    from bridge.upload_receipts import Receipts
+    from bridge.worker import ImportWorker
+    from tests.test_upload_proxy import FakeImmich
+
+    immich = FakeImmich()
+    cfg = Config(immich_url=immich.url, api_key="k", watch_dirs=[str(tmp_path)], state_db=str(tmp_path / "state.db"),
+                 token="admin-token", bind_host="127.0.0.1", bind_port=0)
+    worker = ImportWorker(cfg, StateStore(cfg.state_db), object(), {"jpg"})
+    worker.immich_user = {"id": "user-a", "name": "Alice"}
+    proxy = UploadProxy(cp.url, UploadStore(str(tmp_path / "u.json")), receipts=Receipts(str(tmp_path / "r.db")))
+    routes = UploadRoutes(proxy, lambda: cfg.immich_url, lambda: True, [], lambda uid: {"name": "Alice", "cp_logins": ["alice"]})
+    servers = {}
+    for key, up in (("on", routes), ("off", None)):
+        httpd = serve(cfg, worker.state if hasattr(worker, "state") else StateStore(cfg.state_db), worker, uploads=up)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        servers[key] = httpd
+    yield type("Real", (), {"on": f"http://127.0.0.1:{servers['on'].server_port}",
+                            "off": f"http://127.0.0.1:{servers['off'].server_port}", "cp": cp})
+    for s in servers.values():
+        s.shutdown()
+        s.server_close()
+    immich.close()
+
+
+def test_the_bridge_is_an_installable_app_with_a_share_target_when_uploads_are_on(browser, real_site):
+    import requests as rq
+
+    on = rq.get(real_site.on + "/manifest.webmanifest", timeout=10).json()
+    off = rq.get(real_site.off + "/manifest.webmanifest", timeout=10).json()
+    assert on["start_url"] == "/" and on["display"] == "standalone" and on["share_target"]["action"] == "/upload/share"
+    assert on["shortcuts"][0]["url"] == "/upload"
+    assert "share_target" not in off and "shortcuts" not in off
+    for icon in on["icons"]:
+        assert rq.get(real_site.on + icon["src"], timeout=10).headers["Content-Type"] == "image/png"
+    ctx = browser.new_context()
+    pg = ctx.new_page()
+    pg.goto(real_site.on + "/")
+    pg.evaluate("navigator.serviceWorker.ready")
+    cdp = ctx.new_cdp_session(pg)
+    errors = cdp.send("Page.getInstallabilityErrors")["installabilityErrors"]
+    assert errors == [], errors  # Chrome itself says the page can be installed
+    ctx.close()
+
+
+def test_android_share_lands_on_the_upload_page_ready_to_plan(browser, real_site, tmp_path):
+    ctx = browser.new_context()
+    pg = ctx.new_page()
+    pg.goto(real_site.on + "/upload")
+    pg.evaluate("navigator.serviceWorker.ready")
+    pg.reload()  # now controlled by the service worker, as an installed app is
+    pg.wait_for_function("!!navigator.serviceWorker.controller")
+    # what Android does on Share -> Immich Bridge: a multipart POST of the files to the share target
+    pg.evaluate("""async () => { const fd = new FormData();
+        fd.append('files', new File([new Uint8Array(4000).fill(5)], 'GX010040.MP4', {type: 'video/mp4', lastModified: 1700000000000}));
+        await fetch('/upload/share', {method: 'POST', body: fd}); }""")
+    pg.goto(real_site.on + "/upload?share=1")
+    pg.fill("#email", "alice@example.test")
+    pg.fill("#password", "pw-a")
+    pg.click("#signinForm button[type=submit]")
+    pg.wait_for_selector("#cplogin:not(.hidden)")
+    pg.fill("#cpPw", "apw")
+    pg.click("#cpForm button[type=submit]")
+    pg.wait_for_selector("#groups select")
+    assert "GX010040.MP4" in pg.inner_text("#groups") and "share" not in pg.url
+    pg.click("#go")
+    pg.wait_for_function("document.getElementById('runSum').textContent.indexOf('1 done') === 0", timeout=30000)
+    folder = os.listdir(real_site.cp.a)[0]
+    assert (real_site.cp.a / folder / "GX010040.MP4").read_bytes() == bytes([5]) * 4000
+    ctx.close()
+
+
+def test_a_share_before_the_app_was_opened_says_share_again(browser, real_site):
+    import requests as rq
+
+    r = rq.post(real_site.on + "/upload/share", files={"files": ("x.jpg", b"x")}, allow_redirects=False, timeout=10)
+    assert r.status_code == 303 and r.headers["Location"] == "/upload?share=lost"
+    ctx = browser.new_context()
+    pg = ctx.new_page()
+    pg.goto(real_site.on + "/upload?share=lost")
+    pg.fill("#email", "alice@example.test")
+    pg.fill("#password", "pw-a")
+    pg.click("#signinForm button[type=submit]")
+    pg.wait_for_selector("#cplogin:not(.hidden)")
+    pg.fill("#cpPw", "apw")
+    pg.click("#cpForm button[type=submit]")
+    pg.wait_for_function("document.getElementById('runBanner').textContent.indexOf('Nothing arrived from the share') === 0")
+    ctx.close()
