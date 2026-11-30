@@ -1325,10 +1325,22 @@ def test_status_me_says_immich_is_unreachable_not_signed_out(world):
     ("abcDEF123456789 xyzXYZ98765432101234567", "space or line break"),
     ("abcDEF123456…", "shortened or masked"),
     ("abcDEF12345", "only 11 characters"),
-    ("abcDEF1234567890abcDEF1234567890abcDEF12", "does not know it"),
+    ("abcDEF1234567890abcDEF1234567890abcDEF12", "40 characters, ending ...EF12) but is not one this Immich holds"),
 ])
 def test_an_invalid_key_says_what_looks_wrong_with_it(world, key, hint):
     world.stub_alice.api_key_status = 401
     world.by_key[key] = world.stub_alice.url
     code, body = call(world.base, "POST", "/api/users/check", {"api_key": key})
     assert code == 400 and "not valid" in body["error"] and hint in body["error"] and key not in body["error"]
+
+
+def test_a_refused_key_is_logged_by_fingerprint_never_in_full(world, caplog):
+    import hashlib
+    import logging
+    key = "abcDEF1234567890abcDEF1234567890abcDEF12"
+    world.stub_alice.api_key_status = 401
+    world.by_key[key] = world.stub_alice.url
+    with caplog.at_level(logging.WARNING):
+        call(world.base, "POST", "/api/users/check", {"api_key": key})
+    text = caplog.text
+    assert hashlib.sha256(key.encode()).hexdigest()[:12] in text and "40 characters" in text and key not in text

@@ -242,7 +242,9 @@
         <div id="pNameSlot"></div>
         <div id="pKeyBox">
         <label class="f" for="pKey">Immich API key <span class="muted" id="pKeyNote"></span></label>
-        <input id="pKey" type="password" autocomplete="new-password" placeholder="paste the person's API key">
+        <div class="lk-row"><input id="pKey" type="password" autocomplete="off" data-lpignore="true" data-1p-ignore spellcheck="false" placeholder="paste the person's API key">
+          <button id="pKeyShow" type="button" aria-pressed="false">Show</button></div>
+        <div id="pKeyInfo" class="muted" style="font-size:13px;margin:2px 0 4px;overflow-wrap:anywhere"></div>
         <div><button id="pCheck" type="button">Test key</button> <span id="pCheckOut" class="muted"></span></div>
         </div>
         <details id="byHand" class="hidden" style="margin-top:12px">
@@ -1478,7 +1480,7 @@
   function resetForm() {
     editingId = null; $('formTitle').textContent = 'Add a person'; $('pSave').textContent = 'Add person'; $('pCancelEdit').classList.add('hidden');
     ['pName', 'pKey', 'pFolders', 'pLogins', 'pAlbum'].forEach(function (i) { $(i).value = ''; });
-    $('pAlbumsFolder').checked = true; $('pKeyNote').textContent = ''; $('pCheckOut').textContent = ''; $('pErrs').classList.add('hidden');
+    $('pAlbumsFolder').checked = true; $('pKeyNote').textContent = ''; $('pKeyInfo').textContent = ''; $('pKey').type = 'password'; $('pKeyShow').textContent = 'Show'; $('pCheckOut').textContent = ''; $('pErrs').classList.add('hidden');
     $('pName').disabled = false; $('pFolder').value = '';
   }
   function startEdit(u) {
@@ -1500,6 +1502,21 @@
   $('pPick').onclick = function () {
     pickCb = function (path) { var cur = lines($('pFolders').value); if (cur.indexOf(path) < 0) { cur.push(path); } $('pFolders').value = cur.join('\n'); };
     pkLimit = null; $('picker').classList.remove('hidden'); pkLoad(null);
+  };
+  // What is in the (hidden) key box: its length and last characters, to compare with the key Immich showed.
+  function pKeyInfo() {
+    var v = $('pKey').value, t = v.trim(), box = $('pKeyInfo');
+    if (!t) { box.textContent = ''; return; }
+    var bits = [t.length + ' characters', 'ends …' + t.slice(-4)];
+    if (/\s/.test(t)) { bits.push('has a space or line break inside'); }
+    if (/[^A-Za-z0-9_-]/.test(t.replace(/\s/g, ''))) { bits.push('has characters an Immich key never has'); }
+    box.textContent = 'In the box: ' + bits.join(' · ') + '. Immich keys are about 40 letters, digits, - and _.';
+  }
+  $('pKey').addEventListener('input', pKeyInfo);
+  $('pKeyShow').onclick = function () {
+    var shown = $('pKey').type === 'text';
+    $('pKey').type = shown ? 'password' : 'text';
+    $('pKeyShow').textContent = shown ? 'Show' : 'Hide'; $('pKeyShow').setAttribute('aria-pressed', String(!shown));
   };
   $('pCheck').onclick = function () {
     $('pErrs').classList.add('hidden');   // an old error from a previous attempt must not linger
@@ -1531,7 +1548,7 @@
       var ok = $('pOk'); var paused = r && r.paused && !r.is_main;
       ok.textContent = (wasEdit ? 'Saved ' : 'Added ') + (r && r.name ? r.name : '') + '.' + (paused ? ' They are paused: look at their card above, then press Review & start.' : '');
       ok.classList.remove('hidden');
-      $('pKey').value = ''; resetForm(); ['pKey', 'pFolders', 'pPick', 'pAlbum', 'pAlbumsFolder'].forEach(function (i) { $(i).disabled = false; }); return loadPeople().then(function () { $('peopleList').scrollIntoView(); }); })
+      $('pKey').value = ''; pKeyInfo(); $('pKey').type = 'password'; $('pKeyShow').textContent = 'Show'; resetForm(); ['pKey', 'pFolders', 'pPick', 'pAlbum', 'pAlbumsFolder'].forEach(function (i) { $(i).disabled = false; }); return loadPeople().then(function () { $('peopleList').scrollIntoView(); }); })
       .catch(function (e) {
         if (e.message === 'auth') { return; }
         if (!pmode()) { $('byHand').open = true; }

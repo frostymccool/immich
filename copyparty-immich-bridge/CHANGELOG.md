@@ -4,6 +4,17 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 (header also shows the installed commit).
 
 
+
+## 0.14.3 - see what is in the API key box; prove a refused key
+
+- People tab: under the API key box the page shows how many characters it holds and its last 4 (plus a warning for a
+  space inside or odd characters), and a Show/Hide button, so the paste can be compared with the key Immich showed.
+  The box no longer invites the browser's suggested/saved password (`autocomplete=off`).
+- A refused key is logged with a fingerprint (first 12 hex digits of SHA-256, which Immich stores as `api_key.key`)
+  and its length, never the key: comparing the fingerprint with Immich's table shows whether the paste was a real key.
+- The 0.14.2 hint for a complete-looking key no longer claims it was deleted or made elsewhere: it shows the length
+  and last 4 characters to compare first (a user's real, new key was refused because the pasted text differed).
+
 ## 0.14.2 - an invalid API key says what looks wrong with it
 
 - Adding a person: when Immich refuses a key (HTTP 401), the message now says what is wrong with the pasted text,

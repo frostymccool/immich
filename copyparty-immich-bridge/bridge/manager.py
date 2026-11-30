@@ -17,7 +17,7 @@ from typing import Callable
 
 from bridge.config import Config
 from bridge.people import PeopleLayout, last4, parse_folder
-from bridge.immich import ALBUM_PERMISSION_WHY, ALBUM_PERMISSIONS, REQUIRED_PERMISSIONS, ImmichClient
+from bridge.immich import ALBUM_PERMISSION_WHY, ALBUM_PERMISSIONS, REQUIRED_PERMISSIONS, ImmichClient, key_fingerprint
 from bridge.router import Router
 from bridge.scanner import is_within_dirs, iter_candidates
 from bridge.state import StateStore
@@ -310,7 +310,8 @@ class UserManager:
         try:
             granted, why = client.key_permissions()
             if granted is None:
-                log.warning("key check failed: %s", why)
+                # the fingerprint matches left(encode(api_key.key,'hex'),12) in Immich's database when the paste was a real key
+                log.warning("key check failed (key fingerprint %s, %d characters): %s", key_fingerprint(api_key), len(api_key.strip()), why)
                 raise UsersError(why or "Immich did not say what that key may do")
             has_all = "all" in granted
             missing = [] if has_all else [p for p in REQUIRED_PERMISSIONS if p not in granted]

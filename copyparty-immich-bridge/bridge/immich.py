@@ -151,8 +151,16 @@ def key_shape_hint(key: str) -> str:
         return "The pasted text has characters an Immich key never has: copy only the key."
     if len(key.strip()) < 30:
         return f"It is only {len(key.strip())} characters long; an Immich key is about 40, so it looks cut off."
-    return ("It looks like a complete key, so Immich does not know it: it was deleted, or created on a different Immich "
-            "server or account. Create a new key on this server (Account Settings > API Keys) and paste it straight away.")
+    return (f"It has the shape of a key ({len(key.strip())} characters, ending ...{key.strip()[-4:]}) but is not one this "
+            "Immich holds. Compare that with the key Immich showed when it was created: if they differ, the paste went wrong "
+            "(paste it again; check the browser did not fill in a saved or suggested password). If they match, the key was "
+            "deleted, or made on another Immich server.")
+
+
+def key_fingerprint(key: str) -> str:
+    """The first 12 hex digits of SHA-256(key): Immich stores exactly SHA-256(key) for each API key (api_key.key), so this
+    shows whether a refused paste was a known key, without the key ever being logged. It cannot be turned back into it."""
+    return hashlib.sha256((key or "").strip().encode("utf-8", "replace")).hexdigest()[:12]
 
 
 class ImmichClient:
