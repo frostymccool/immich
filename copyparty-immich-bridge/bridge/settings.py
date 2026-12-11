@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+from zoneinfo import ZoneInfo
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -37,6 +39,9 @@ EDITABLE = (
     "album_from_folder",
     "auto_fix",
     "mqtt_url",
+    "mqtt_envelope_root",
+    "mqtt_envelope_tz",
+    "mqtt_owner",
     "public_url",
     "people_root",
     "paused",
@@ -195,6 +200,29 @@ def validate(cfg: Config, changes: dict[str, Any], browse_roots: list[str]) -> d
                 problems.append(f"{key} must start with {' or '.join(schemes)} (or be empty to switch it off)")
             else:
                 out[key] = raw
+
+    if "mqtt_envelope_root" in changes:
+        raw = str(changes["mqtt_envelope_root"] or "").strip().strip("/")
+        if raw and not re.fullmatch(r"[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*", raw):
+            problems.append("mqtt_envelope_root must be topic levels of letters, digits, - and _ separated by / "
+                            "(no + or #), e.g. myhost/immich-bridge, or empty to switch it off")
+        else:
+            out["mqtt_envelope_root"] = raw
+
+    if "mqtt_envelope_tz" in changes:
+        raw = str(changes["mqtt_envelope_tz"] or "").strip() or "UTC"
+        try:
+            ZoneInfo(raw)
+            out["mqtt_envelope_tz"] = raw
+        except (ValueError, KeyError, OSError):
+            problems.append(f"mqtt_envelope_tz must be an IANA time zone such as Europe/London or UTC, not {raw!r}")
+
+    if "mqtt_owner" in changes:
+        raw = str(changes["mqtt_owner"] or "").strip()
+        if len(raw) > 80 or any(c in raw for c in "<>\n"):
+            problems.append("mqtt_owner must be a short plain name (up to 80 characters)")
+        else:
+            out["mqtt_owner"] = raw
 
     if "log_level" in changes:
         level = str(changes["log_level"]).strip().upper()

@@ -54,8 +54,14 @@ def publish_packet(topic: str, payload: str, retain: bool) -> bytes:
 
 class MqttPublisher:
     def __init__(self, url: Callable[[], str], snapshot: Callable[[], dict], every_s: int = 60,
-                 register: Callable[[], str | None] | None = None):
+                 register: Callable[[], str | None] | None = None, prefix: Callable[[], str] = lambda: PREFIX,
+                 online: Callable[[], tuple[str, str]] = lambda: ("node", "ON"),
+                 will: Callable[[], tuple[str, str]] = lambda: ("node", "OFF"), tag: str = ""):
+        """prefix: topic root (a function, so a changed setting reconnects under the new root; "" = publish nothing);
+        online/will: (topic under the prefix, payload) sent retained on connect / left as the last will;
+        tag: added to the client id so a second publisher (the envelope topics) has its own connection and will."""
         self._url, self._snapshot, self._every, self._register = url, snapshot, every_s, register
+        self._prefix, self._online, self._will, self._tag = prefix, online, will, tag
         self._q: queue.Queue = queue.Queue(maxsize=1000)
         self._stop = threading.Event()
         self.connected = False
@@ -78,32 +84,35 @@ class MqttPublisher:
 
     def _state_messages(self) -> list[tuple[str, str, bool]]:
         s = self._snapshot()
-        out = [("node", "ON", True), ("state/updated", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), True)]
+        out = [(*self._online(), True)]
+        if not self._tag:  # the legacy tree only; the envelope topics carry their own timestamp
+            out.append(("state/updated", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), True))
         for k, v in s.items():
             # an empty retained payload would DELETE the topic on the broker, so nothing is ever sent empty
             out.append((k, (v if isinstance(v, str) else json.dumps(v)) or "none", True))
         return out
 
-    def _session(self, url: str) -> None:
+    def _session(self, url: str, prefix: str) -> None:
         u = urlparse(url)
+        will_topic, will_payload = self._will()
         sock = socket.create_connection((u.hostname, u.port or 1883), timeout=10)
         try:
-            sock.sendall(connect_packet(f"immich-bridge-{socket.gethostname()}"[:23], PREFIX + "node", "OFF",
+            sock.sendall(connect_packet(f"immich-bridge{self._tag}-{socket.gethostname()}"[:23], prefix + will_topic, will_payload,
                                         u.username or "", u.password or ""))
             ack = sock.recv(4)
             if len(ack) < 4 or ack[0] != 0x20 or ack[3] != 0:
                 raise OSError(f"broker refused the connection (CONNACK {ack.hex()})")
             self.connected, self.last_error = True, ""
-            log.info("MQTT connected to %s:%s, publishing under %s", u.hostname, u.port or 1883, PREFIX)
-            reg = self._register() if self._register else None
-            if reg:  # the network's device index (mqtt-netdocs) lists the bridge from this retained message
+            log.info("MQTT connected to %s:%s, publishing under %s", u.hostname, u.port or 1883, prefix)
+            reg = self._register() if self._register and not self._tag else None
+            if reg:  # a network device index can list the bridge from this retained message
                 sock.sendall(publish_packet("netdocs/immich-bridge/register", reg, True))
             last_state = last_ping = 0.0
-            while not self._stop.is_set() and self._url() == url:
+            while not self._stop.is_set() and self._url() == url and self._prefix() == prefix:
                 now = time.time()
                 if now - last_state >= self._every:
                     for t, p, r in self._state_messages():
-                        sock.sendall(publish_packet(PREFIX + t, p, r))
+                        sock.sendall(publish_packet(prefix + t, p, r))
                     last_state = now
                 if now - last_ping >= KEEPALIVE / 2:
                     sock.sendall(b"\xc0\x00")  # PINGREQ
@@ -115,9 +124,9 @@ class MqttPublisher:
                 if kind == "refresh":
                     last_state = 0.0
                 else:
-                    sock.sendall(publish_packet(PREFIX + kind, payload, retain))
-            if self._url() != url or self._stop.is_set():
-                sock.sendall(publish_packet(PREFIX + "node", "OFF", True))
+                    sock.sendall(publish_packet(prefix + kind, payload, retain))
+            if self._url() != url or self._prefix() != prefix or self._stop.is_set():
+                sock.sendall(publish_packet(prefix + will_topic, self._will()[1], True))
                 sock.sendall(b"\xe0\x00")  # DISCONNECT
         finally:
             self.connected = False
@@ -126,21 +135,22 @@ class MqttPublisher:
     def run(self) -> None:
         wait = 5
         while not self._stop.is_set():
-            url = self._url()
-            if not url:
+            url, prefix = self._url(), self._prefix()
+            if not url or not prefix:
                 self._stop.wait(10)
                 continue
             try:
-                self._session(url)
+                self._session(url, prefix)
                 wait = 5
-            except (OSError, ValueError) as ex:
+            except Exception as ex:  # noqa: BLE001 - nothing (a broken snapshot included) may end this thread for good
                 self.last_error = str(ex)[:200]
-                log.warning("MQTT: %s (retry in %d s)", self.last_error, wait)
+                (log.warning if isinstance(ex, (OSError, ValueError)) else log.exception)(
+                    "MQTT%s: %s (retry in %d s)", self._tag, self.last_error, wait)
                 self._stop.wait(wait)
                 wait = min(wait * 2, 300)
 
     def start(self) -> None:
-        threading.Thread(target=self.run, name="mqtt", daemon=True).start()
+        threading.Thread(target=self.run, name=f"mqtt{self._tag}", daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()

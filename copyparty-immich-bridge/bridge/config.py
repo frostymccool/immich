@@ -100,6 +100,12 @@ class Config:
 
     # MQTT state/events (mqtt://[user:pass@]host:1883, empty = off) and the URL others reach this page at (for llms.txt)
     mqtt_url: str = ""
+    # Topic root for the envelope topics, published next to the legacy ImmichBridge/... ones
+    # ("" = off; e.g. "myhost/immich-bridge"). One value, so a convention flip is a setting change.
+    mqtt_envelope_root: str = ""
+    # IANA zone whose numeric offset the envelope times carry, and the owner named on the /mqtt page
+    mqtt_envelope_tz: str = "UTC"
+    mqtt_owner: str = ""
     public_url: str = ""
 
     # Explicit extension allow-list; empty = ask Immich /server/media-types.
@@ -224,6 +230,9 @@ class Config:
             stack_raw=e.get("STACK_RAW", "true").strip().lower() not in ("0", "false", "no", "off"),
             link_recheck_hours=_hours(e.get("LINK_RECHECK_HOURS", "6")),
             mqtt_url=e.get("MQTT_URL", "").strip(),
+            mqtt_envelope_root=e.get("MQTT_ENVELOPE_ROOT", "").strip().strip("/"),
+            mqtt_envelope_tz=e.get("MQTT_ENVELOPE_TZ", "UTC").strip() or "UTC",
+            mqtt_owner=e.get("MQTT_OWNER", "").strip(),
             public_url=e.get("PUBLIC_URL", "").strip().rstrip("/"),
             include_extensions=include_extensions,
             bind_host=e.get("BIND_HOST", "0.0.0.0").strip() or "0.0.0.0",

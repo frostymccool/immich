@@ -16,6 +16,7 @@ from bridge.autofix import AutoFix
 from bridge.stacks import RawStacker
 from bridge.links import LinkImports, Person
 from bridge.mqtt import MqttPublisher
+from bridge import envelope
 from bridge.pressure import PRESSURE
 from bridge.geofix import GeoFix, clip_embedder
 from bridge.immich import DEFAULT_EXTENSIONS, ImmichClient, ImmichError
@@ -203,6 +204,19 @@ def main() -> int:
 
     mqtt = MqttPublisher(lambda: cfg.mqtt_url, snapshot, register=register)
     mqtt.start()
+
+    # The same state as envelope topics (one configurable root, JSON envelope, offset times), in parallel
+    # with the legacy topics above. Its own connection, because MQTT allows one last will per connection.
+    def envelope_snapshot() -> dict:
+        envelope.use_zone(cfg.mqtt_envelope_tz)
+        legacy = snapshot()
+        b = PRESSURE.describe()
+        return {"state": envelope.state(__version__, int(legacy["state/queue"]), cfg.paused, b, state.counts(),
+                                        legacy.get("state/autofix"), legacy.get("state/links"), legacy.get("state/uploads"))}
+
+    mqtt_env = MqttPublisher(lambda: cfg.mqtt_url, envelope_snapshot, prefix=lambda: cfg.mqtt_envelope_root + "/" if cfg.mqtt_envelope_root else "",
+                             online=lambda: (envelope.use_zone(cfg.mqtt_envelope_tz), ("online", envelope.online(True)))[1], will=lambda: ("online", envelope.online(False)), tag="-env")
+    mqtt_env.start()
     geofix.mqtt = mqtt
 
     def on_backoff(info: dict) -> None:
@@ -310,6 +324,7 @@ def main() -> int:
         stop_event.set()
         PRESSURE.stop()
         mqtt.stop()
+        mqtt_env.stop()
         wake_sweep.set()
         manager.stop_all()
         threading.Thread(target=httpd.shutdown, daemon=True).start()

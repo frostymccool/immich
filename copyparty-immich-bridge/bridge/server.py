@@ -36,6 +36,7 @@ from bridge.geofix import GeoFix, GeoFixError
 from bridge.immich import ImmichError
 from bridge.logbuffer import RingLogHandler
 from bridge.links import LinkError, LinkImports
+from bridge import mqtt_page
 from bridge.manager import UserManager
 from bridge.pressure import PRESSURE
 from bridge.scanner import is_within_dirs
@@ -133,6 +134,19 @@ class TokenCheck:
         return verdict, who
 
 
+def envelope_lines(cfg: Config) -> str:
+    root = cfg.mqtt_envelope_root
+    if not root:
+        return ""
+    return f"""Envelope topics (JSON with schema_version and a timestamp with its UTC offset ({cfg.mqtt_envelope_tz}); same state as above,
+which is legacy and retires ~30 days after these first appear):
+  {root}/online   {{"schema_version","timestamp","online":true}} retained; last will online:false
+  {root}/state    retained envelope every 60 s: version, queue_count, paused, backoff, backoff_reason,
+                  backoff_until, imported_count, already_in_immich_count, failed_count, autofix{{<status>_count}},
+                  links{{..._count, last_check, next_check, last_found_at}}, uploads{{..._count, upload_bps, uploaded_bytes}}
+"""
+
+
 def llms_txt(cfg: Config) -> str:
     """What another agent or person needs to read this bridge's state. Open: holds no secrets and no paths."""
     page = cfg.public_url or "http://<this host>:%d" % cfg.bind_port
@@ -163,13 +177,14 @@ State (retained, refreshed at least every 60 s):
 Events (not retained):
   ImmichBridge/event                   JSON {{t, level, src, msg}}: backing off, resuming, new files found at a
                                        shared link, a shared link stopped working
-Commands: none.
+{envelope_lines(cfg)}Commands: none.
 
 ## HTTP (open)
 GET {page}/healthz      liveness and version
 GET {page}/status       totals, queue, backoff (per-person detail needs the token)
 GET {page}/status/me    one person's own status; header X-Immich-Token = their Immich access token (https only)
 GET {page}/llms.txt     this text
+GET {page}/mqtt         the MQTT topics as a page (topic, payload example, retained, TTL, legacy flag)
 
 ## Shared albums (token, or X-Immich-Token for the signed-in person only)
 POST {page}/api/links/inspect  {{"url"}} -> title, counts, days, name suggestions (first = default),
@@ -648,6 +663,14 @@ def make_handler(
                 self._send_status(query)
             elif route == "/status/me":
                 self._send_status_me()
+            elif route == "/mqtt":
+                body = mqtt_page.render(cfg.mqtt_envelope_root, cfg.mqtt_owner, cfg.mqtt_url.split("@")[-1].split("//")[-1] if cfg.mqtt_url else "",
+                                        cfg.build or "").encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
             elif route == "/llms.txt":
                 body = llms_txt(cfg).encode()
                 self.send_response(200)

@@ -5,6 +5,19 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.4 - envelope MQTT topics (off by default) and a /mqtt page
+
+- New setting `mqtt_envelope_root` (env `MQTT_ENVELOPE_ROOT` or `PUT /api/config`; empty = off). When set, the bridge
+  also publishes `<root>/online` (retained `{"schema_version","timestamp","online"}`, last will `online:false`) and
+  `<root>/state` (retained every 60 s: one JSON with `schema_version`, a timestamp with its UTC offset in the zone set
+  by `mqtt_envelope_tz` / `MQTT_ENVELOPE_TZ` (default UTC), and counts
+  with `_count`/`_bytes`/`_bps` names) over a second MQTT connection. The `ImmichBridge/...` topics are unchanged and
+  keep being published beside them.
+- `GET /mqtt` (open, like `/llms.txt`): a page listing every topic the bridge publishes, with examples, retained flag,
+  freshness, which ones are legacy, who reads them, the owner (`mqtt_owner` / `MQTT_OWNER`) and a changelog. No broker
+  credentials are shown.
+- `/llms.txt` lists the envelope topics when they are on.
+
 ## 0.14.3 - see what is in the API key box; prove a refused key
 
 - People tab: under the API key box the page shows how many characters it holds and its last 4 (plus a warning for a
