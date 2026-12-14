@@ -47,7 +47,16 @@ class CopypartyFilePairer {
       return (sets: <UploadSet>[], report: FolderScanReport(path: directoryPath, exists: false));
     }
     final allFiles = await _listFiles(dir, onFileFound: onFileFound);
-    final sets = _pairFiles(allFiles);
+    final kept = <FileInfo>[];
+    final notMedia = <String>[];
+    for (final f in allFiles) {
+      if (!_isHidden(f) && await _contentIsWrong(f)) {
+        notMedia.add(f.path);
+      } else {
+        kept.add(f);
+      }
+    }
+    final sets = _pairFiles(kept);
     final grouped = sets.fold<int>(0, (n, s) => n + s.files.length);
     final extensions = <String>{for (final f in allFiles) _ext(f.name)}..remove('');
     return (
@@ -58,8 +67,69 @@ class CopypartyFilePairer {
         listed: allFiles.length,
         grouped: grouped,
         extensions: extensions.toList()..sort(),
+        notMedia: notMedia,
       ),
     );
+  }
+
+  /// Bytes read from the start of a file to check it is what its name says.
+  static const headerBytes = 16;
+
+  /// Whether [head] (the first bytes of a file) fits its extension [ext]: null when there is no rule for that
+  /// type, true when it fits, false when it does not. Videos (MP4/QuickTime family, including Insta360 .insv/.lrv,
+  /// DJI .osv/.lrf, GoPro .360, Canon .cr3) need a box type at byte 4; JPEG-type photos (.jpg/.insp) need FF D8;
+  /// TIFF-type RAW needs a TIFF header. Bug: the Insta360 app's cache holds small thumbnails named like real
+  /// captures (`VID_…_028.insv`, all 467712 bytes of raw pixels); they were imported as footage and made wrong
+  /// folders.
+  static bool? headerMatches(String ext, List<int> head) {
+    if (_isoVideo.contains(ext)) {
+      if (head.length < 8) {
+        return false;
+      }
+      return _isoBoxTypes.contains(String.fromCharCodes(head.sublist(4, 8)));
+    }
+    if (_jpegType.contains(ext)) {
+      return head.length >= 3 && head[0] == 0xFF && head[1] == 0xD8 && head[2] == 0xFF;
+    }
+    if (_tiffRaw.contains(ext)) {
+      if (head.length < 4) {
+        return false;
+      }
+      final ii = head[0] == 0x49 && head[1] == 0x49;
+      final mm = head[0] == 0x4d && head[1] == 0x4d;
+      return (ii &&
+              ((head[2] == 42 && head[3] == 0) ||
+                  (head[2] == 0x52 && (head[3] == 0x4f || head[3] == 0x53)) ||
+                  (head[2] == 0x55 && head[3] == 0))) ||
+          (mm && ((head[2] == 0 && head[3] == 42) || (head[2] == 0x4f && head[3] == 0x52)));
+    }
+    return null;
+  }
+
+  static const _isoVideo = {'mp4', 'mov', 'm4v', 'insv', 'lrv', 'osv', 'lrf', '360', 'cr3'};
+  static const _isoBoxTypes = {'ftyp', 'moov', 'mdat', 'wide', 'free', 'skip', 'pnot', 'uuid'};
+  static const _jpegType = {'jpg', 'jpeg', 'insp'};
+  static const _tiffRaw = {'dng', 'nef', 'arw', 'cr2', 'orf', 'rw2'};
+
+  /// True only when the file was read and its first bytes are not its type. An unreadable file is not judged
+  /// here (it fails later with its own reason).
+  static Future<bool> _contentIsWrong(FileInfo f) async {
+    final ext = _ext(f.name);
+    if (!_isoVideo.contains(ext) && !_jpegType.contains(ext) && !_tiffRaw.contains(ext)) {
+      return false; // no rule for this type: not read
+    }
+    RandomAccessFile? raf;
+    try {
+      raf = await File(f.path).open();
+      final head = await raf.read(headerBytes);
+      return headerMatches(ext, head) == false;
+    } catch (_) {
+      return false;
+    } finally {
+      try {
+        await raf?.close();
+      } catch (_) {}
+    }
   }
 
   /// Pairs a flat list of [FileInfo] objects into upload sets.
@@ -125,12 +195,15 @@ class CopypartyFilePairer {
   // Internal pairing logic
   // ---------------------------------------------------------------------------
 
+  static bool _isHidden(FileInfo f) =>
+      f.path.split('/').any((part) => part.startsWith('.') && part != '.' && part != '..');
+
   List<UploadSet> _pairFiles(List<FileInfo> files) {
     // Group files by directory
     final byDir = <String, List<FileInfo>>{};
     for (final f in files) {
       // Hidden files and folders (".thumbnails", "._x.jpg" from a Mac…) are never camera footage.
-      if (f.path.split('/').any((part) => part.startsWith('.') && part != '.' && part != '..')) {
+      if (_isHidden(f)) {
         continue;
       }
       final dir = f.path.substring(0, f.path.lastIndexOf('/'));
@@ -325,6 +398,9 @@ class FolderScanReport {
   /// File types seen (lower case, no dot).
   final List<String> extensions;
 
+  /// Files left out because their first bytes are not what their name says (paths).
+  final List<String> notMedia;
+
   const FolderScanReport({
     required this.path,
     required this.exists,
@@ -332,6 +408,7 @@ class FolderScanReport {
     this.grouped = 0,
     this.alreadyQueued = 0,
     this.extensions = const [],
+    this.notMedia = const [],
   });
 
   FolderScanReport withAlreadyQueued(int n) => FolderScanReport(
@@ -341,11 +418,17 @@ class FolderScanReport {
     grouped: grouped,
     alreadyQueued: n,
     extensions: extensions,
+    notMedia: notMedia,
   );
 
   String get logLine =>
       'scan $path: exists=$exists listed=$listed grouped=$grouped alreadyQueued=$alreadyQueued '
-      'types=${extensions.join(',')}';
+      'types=${extensions.join(',')} notMedia=${notMedia.length}'
+      '${notMedia.isEmpty ? '' : ' (${notMedia.take(5).map((p) => p.split('/').last).join(', ')}'
+                '${notMedia.length > 5 ? ', …' : ''})'}';
+
+  /// Says which files were left out as not really photos or videos, or null when none were.
+  String? get leftOutNote => notMediaNote(notMedia);
 
   /// Why nothing new was offered, in words.
   String get emptyReason {
@@ -357,6 +440,9 @@ class FolderScanReport {
       return 'The app found no files in this folder ($path). Android may not be letting the app read this '
           'storage: pick the card again, or check the app has "All files access".';
     }
+    if (grouped == 0 && notMedia.isNotEmpty) {
+      return notMediaNote(notMedia)!;
+    }
     if (grouped == 0) {
       return 'None of the $listed file${listed == 1 ? '' : 's'} here look like camera footage '
           '(types found: ${extensions.isEmpty ? 'none' : extensions.join(', ')}). Add the type to File matching in '
@@ -367,4 +453,16 @@ class FolderScanReport {
     }
     return 'No new files found in that folder.';
   }
+}
+
+/// One sentence about files left out because their content is not what their name says, or null for none.
+String? notMediaNote(List<String> paths) {
+  if (paths.isEmpty) {
+    return null;
+  }
+  final n = paths.length;
+  final examples = paths.take(2).map((p) => p.split('/').last).join(', ');
+  return '$n file${n == 1 ? ' was' : 's were'} left out: named like camera footage but not a photo or video inside '
+      '(for example $examples). These are usually thumbnails a camera app keeps in its cache; the real files are '
+      'elsewhere.';
 }

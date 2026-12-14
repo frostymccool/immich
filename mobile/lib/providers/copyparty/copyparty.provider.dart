@@ -330,6 +330,9 @@ class ImportSessionState {
   /// A one-time note for the whole run (for example: originals cannot be deleted from this card).
   final String? notice;
 
+  /// Files the scan left out because they are not really photos or videos (named like them), in words.
+  final String? leftOutNote;
+
   /// When the next automatic reachability check runs while [networkWaiting].
   final DateTime? nextNetworkCheckAt;
 
@@ -377,6 +380,7 @@ class ImportSessionState {
     this.connectionProblem,
     this.networkWaiting = false,
     this.notice,
+    this.leftOutNote,
     this.nextNetworkCheckAt,
   });
 
@@ -400,6 +404,8 @@ class ImportSessionState {
     DateTime? nextNetworkCheckAt,
     String? notice,
     bool clearNotice = false,
+    String? leftOutNote,
+    bool clearLeftOutNote = false,
   }) => ImportSessionState(
     step: step ?? this.step,
     directoryPath: directoryPath ?? this.directoryPath,
@@ -417,6 +423,7 @@ class ImportSessionState {
     connectionProblem: clearConnectionProblem ? null : (connectionProblem ?? this.connectionProblem),
     networkWaiting: clearConnectionProblem ? false : (networkWaiting ?? this.networkWaiting),
     notice: clearNotice ? null : (notice ?? this.notice),
+    leftOutNote: clearLeftOutNote ? null : (leftOutNote ?? this.leftOutNote),
     nextNetworkCheckAt: clearConnectionProblem || networkWaiting == false
         ? null
         : (nextNetworkCheckAt ?? this.nextNetworkCheckAt),
@@ -746,10 +753,12 @@ class ImportSessionNotifier extends StateNotifier<ImportSessionState> {
         triggerExtensions: config.triggerExtensions,
         defaultNativeDestination: CopypartyFilePairer.parseDefaultDestination(config.defaultDestination),
       );
-      final sets = await pairer.scanDirectory(
+      final scanned = await pairer.scanDirectoryWithReport(
         directoryPath,
         onFileFound: (count) => state = state.copyWith(scannedFiles: count),
       );
+      final sets = scanned.sets;
+      _log.log('SCAN ${scanned.report.logLine}');
       for (final set in sets) {
         set.rootPath = directoryPath;
         for (final file in set.files) {
@@ -768,6 +777,8 @@ class ImportSessionNotifier extends StateNotifier<ImportSessionState> {
         step: ImportSessionStep.options,
         uploadSets: sets,
         totalFiles: sets.fold<int>(0, (s, u) => s + u.files.length),
+        leftOutNote: scanned.report.leftOutNote,
+        clearLeftOutNote: scanned.report.leftOutNote == null,
       );
     } catch (e) {
       state = state.copyWith(step: ImportSessionStep.idle, errorMessage: 'Scan failed: $e');
@@ -2764,6 +2775,7 @@ class ImportSessionNotifier extends StateNotifier<ImportSessionState> {
       connectionProblem: state.connectionProblem,
       networkWaiting: state.networkWaiting,
       notice: state.notice,
+      leftOutNote: state.leftOutNote,
       nextNetworkCheckAt: state.nextNetworkCheckAt,
     );
   }

@@ -37,8 +37,15 @@ class AutoFolderPlan {
   }
 
   /// The same plan with folders renamed by the user ([renames]: proposed name → chosen name).
+  ///
+  /// A full server path (a set already partly uploaded to an earlier folder) is kept as it is unless renamed.
   AutoFolderPlan renamed(Map<String, String> renames) => AutoFolderPlan(
-    {for (final e in folderBySet.entries) e.key: sanitizeFolderName(renames[e.value] ?? e.value)},
+    {
+      for (final e in folderBySet.entries)
+        e.key: renames[e.value] != null
+            ? sanitizeFolderName(renames[e.value]!)
+            : (e.value.startsWith('/') ? e.value : sanitizeFolderName(e.value)),
+    },
     placeSource,
     alternatives,
   );
@@ -421,12 +428,37 @@ class AutoFolderService {
     for (final e in alternatives.entries) {
       log?.call('auto folder: "${e.key}" alternatives: ${e.value.skip(1).map((n) => '"$n"').join(', ')}');
     }
-    return AutoFolderPlan(plan.folderBySet, source, alternatives);
+    // A set partly uploaded before goes where its other files already are, so one capture is never split
+    // (bug: two .OSV files were in the user's own folder and their .LRF previews went to a new automatic one).
+    final folderBySet = Map<String, String>.of(plan.folderBySet);
+    for (final set in sets) {
+      final earlier = earlierFolderOf(set);
+      if (earlier != null) {
+        log?.call('auto folder: set ${set.id.substring(0, 8)} already partly in "$earlier" -> same folder');
+        folderBySet[set.id] = earlier;
+        alternatives.putIfAbsent(earlier, () => [earlier]);
+      }
+    }
+    return AutoFolderPlan(folderBySet, source, alternatives);
+  }
+
+  /// The server folder (full path) where a file of [set] was already uploaded, from its receipt, or null.
+  static String? earlierFolderOf(UploadSet set) {
+    for (final f in set.files) {
+      final url = f.existingReceipt?.copypartyUrl;
+      final folder = url == null ? null : folderOfCopypartyUrl(url);
+      if (folder != null) {
+        return folder;
+      }
+    }
+    return null;
   }
 }
 
-/// `/uploads` + `Lisbon 2026-05-02 X4` → `/uploads/Lisbon 2026-05-02 X4`.
-String autoFolderUploadPath(String base, String folder) => '${base.replaceAll(RegExp(r'/+$'), '')}/$folder';
+/// `/uploads` + `Lisbon 2026-05-02 X4` → `/uploads/Lisbon 2026-05-02 X4`. A full path (starting with `/`, an
+/// earlier folder of the same capture) is used as it is.
+String autoFolderUploadPath(String base, String folder) =>
+    folder.startsWith('/') ? folder : '${base.replaceAll(RegExp(r'/+$'), '')}/$folder';
 
 /// The server folder of an uploaded file's copyparty URL (`https://host/up/Trip%202026/a.jpg` → `/up/Trip 2026`),
 /// or null when the URL has no folder.

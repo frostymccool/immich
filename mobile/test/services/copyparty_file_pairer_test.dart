@@ -9,6 +9,8 @@ FileInfo _f(String name, {String dir = '/sd/DCIM/360 18th oct', int size = 1000}
 
 List<String> _names(UploadSet s) => s.files.map((f) => f.filename).toList()..sort();
 
+const _mp4Head = [0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0, 0, 2, 0, 0x69, 0x73, 0x6f, 0x6d];
+
 void main() {
   const pairer = CopypartyFilePairer();
 
@@ -185,17 +187,74 @@ void main() {
 
     test('files that are not camera footage name their types', () async {
       File('${tmp.path}/notes.txt').writeAsStringSync('x');
-      File('${tmp.path}/CAM_20261127021113_0002_D.LRF').writeAsStringSync('x');
+      File('${tmp.path}/CAM_20261127021113_0002_D.LRF').writeAsBytesSync(_mp4Head);
       final r = await pairer.scanDirectoryWithReport(tmp.path);
       expect(r.sets, isEmpty);
       expect(r.report.emptyReason, allOf(contains('2 files'), contains('lrf'), contains('txt')));
     });
 
     test('everything already in this import', () async {
-      File('${tmp.path}/CAM_20261127021113_0001_D.OSV').writeAsStringSync('x');
+      File('${tmp.path}/CAM_20261127021113_0001_D.OSV').writeAsBytesSync(_mp4Head);
       final r = await pairer.scanDirectoryWithReport(tmp.path);
       expect(r.report.grouped, 1);
       expect(r.report.withAlreadyQueued(1).emptyReason, contains('already in this import'));
+    });
+  });
+
+  group('files named like footage but not photos or videos are left out', () {
+    // Bug: the Insta360 app's cache holds thumbnails named like real captures (VID_…_028.insv, IMG_…_031.insp),
+    // all 467712 / 459360 bytes of raw pixels. They were imported as footage and made wrong folders
+    // ("2026-10-23 X4", "… Camera").
+    late Directory tmp;
+    setUp(() => tmp = Directory.systemTemp.createTempSync('cp_not_media_'));
+    tearDown(() => tmp.deleteSync(recursive: true));
+
+    final pixels = List<int>.generate(64, (i) => (i * 37 + 11) & 0xff);
+
+    test('the header rules', () {
+      expect(CopypartyFilePairer.headerMatches('insv', _mp4Head), isTrue);
+      expect(CopypartyFilePairer.headerMatches('osv', [0, 0, 0, 8, ...'mdat'.codeUnits]), isTrue);
+      expect(CopypartyFilePairer.headerMatches('mov', [0, 0, 0, 8, ...'wide'.codeUnits]), isTrue);
+      expect(CopypartyFilePairer.headerMatches('insv', pixels), isFalse);
+      expect(CopypartyFilePairer.headerMatches('insp', [0xFF, 0xD8, 0xFF, 0xE1]), isTrue);
+      expect(CopypartyFilePairer.headerMatches('insp', pixels), isFalse);
+      expect(CopypartyFilePairer.headerMatches('dng', [0x49, 0x49, 42, 0]), isTrue);
+      expect(CopypartyFilePairer.headerMatches('orf', [0x49, 0x49, 0x52, 0x4f]), isTrue);
+      expect(CopypartyFilePairer.headerMatches('nef', [0x4d, 0x4d, 0, 42]), isTrue);
+      expect(CopypartyFilePairer.headerMatches('nef', pixels), isFalse);
+      expect(CopypartyFilePairer.headerMatches('mp4', const []), isFalse);
+      // No rule: never judged.
+      expect(CopypartyFilePairer.headerMatches('srt', pixels), isNull);
+      expect(CopypartyFilePairer.headerMatches('png', pixels), isNull);
+    });
+
+    test('thumbnail stubs are left out and named; the real files beside them are kept', () async {
+      File('${tmp.path}/VID_20261023_130457_00_028.insv').writeAsBytesSync(pixels);
+      File('${tmp.path}/IMG_20261023_130500_00_031.insp').writeAsBytesSync(pixels);
+      File('${tmp.path}/VID_20261023_140000_00_029.insv').writeAsBytesSync([..._mp4Head, ...pixels]);
+      final r = await pairer.scanDirectoryWithReport(tmp.path);
+      expect(r.sets.expand((s) => s.files).map((f) => f.filename), ['VID_20261023_140000_00_029.insv']);
+      expect(r.report.notMedia.map((p) => p.split('/').last).toSet(), {
+        'VID_20261023_130457_00_028.insv',
+        'IMG_20261023_130500_00_031.insp',
+      });
+      expect(r.report.leftOutNote, allOf(contains('2 files were left out'), contains('not a photo or video')));
+      expect(r.report.logLine, contains('notMedia=2'));
+    });
+
+    test('a folder of only stubs says why it is empty', () async {
+      File('${tmp.path}/VID_20261023_130457_00_028.insv').writeAsBytesSync(pixels);
+      final r = await pairer.scanDirectoryWithReport(tmp.path);
+      expect(r.sets, isEmpty);
+      expect(r.report.emptyReason, contains('1 file was left out'));
+    });
+
+    test('types without a rule and hidden files are not read or reported', () async {
+      File('${tmp.path}/GX010123.SRT').writeAsBytesSync(pixels);
+      File('${tmp.path}/._VID_20261023_130457_00_028.insv').writeAsBytesSync(pixels);
+      final r = await pairer.scanDirectoryWithReport(tmp.path);
+      expect(r.report.notMedia, isEmpty);
+      expect(r.report.leftOutNote, isNull);
     });
   });
 }

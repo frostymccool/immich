@@ -40,6 +40,13 @@ class CameraFileInfo {
 /// of .insv/.mp4/.insp files. Reads only small parts of each file (the first 256 KiB of a photo, the
 /// trailer's index and info record of a video), never the gyro data or the video itself.
 class CameraInfoReader {
+  /// The phone's offset from UTC at an instant (injectable for tests). Used for cameras whose file-name clock
+  /// cannot be trusted (DJI Osmo), so their UTC recording time is shown as the phone's local day.
+  final Duration Function(DateTime utc) zoneOffsetAt;
+
+  CameraInfoReader({Duration Function(DateTime utc)? zoneOffsetAt})
+    : zoneOffsetAt = zoneOffsetAt ?? ((utc) => utc.toLocal().timeZoneOffset);
+
   // RAW: DNG/NEF/ARW/CR2 are TIFF files; Olympus ORF and Panasonic RW2 are TIFF with their own header mark.
   static const _photoExt = {'jpg', 'jpeg', 'insp', 'dng', 'nef', 'orf', 'arw', 'cr2', 'rw2'};
   static const _videoExt = {'insv', 'mp4', 'mov', 'osv', '360'};
@@ -70,6 +77,23 @@ class CameraInfoReader {
       if (isPhoto(path) || isVideo(path)) {
         info = info.merge(await readInsta360Trailer(raf) ?? CameraFileInfo.empty);
       }
+      if (isVideo(path) && info.model == null) {
+        final qt = await readQuickTime(raf);
+        if (qt != null && isDjiEncoder(qt.encoder)) {
+          // DJI Osmo: no EXIF or trailer; the model is the QuickTime Encoder ("Osmo 360"). Its file-name clock
+          // is the camera's local clock, which can still be on another country's time (a real card named its
+          // Cancún files on Australian time, a day ahead), so the day comes from the UTC recording time.
+          final created = qt.created;
+          info = CameraFileInfo(
+            make: info.make,
+            model: qt.encoder,
+            serial: info.serial,
+            day: created == null ? info.day : dayAtOffset(created, zoneOffsetAt(created)),
+            lat: info.lat,
+            lon: info.lon,
+          );
+        }
+      }
     } catch (_) {
       // Unreadable: keep what the name says.
     } finally {
@@ -95,6 +119,176 @@ class CameraInfoReader {
       return null;
     }
     return '${m.group(1)}-${m.group(2)}-${m.group(3)}';
+  }
+
+  /// `YYYY-MM-DD` of [utc] at [offset] from UTC.
+  static String dayAtOffset(DateTime utc, Duration offset) {
+    final d = utc.toUtc().add(offset);
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${d.year}-${two(d.month)}-${two(d.day)}';
+  }
+
+  /// A QuickTime encoder name that is a DJI camera (`Osmo 360`, `DJI …`), not software such as `Lavf60.3.100`.
+  static bool isDjiEncoder(String? encoder) =>
+      encoder != null && RegExp(r'^(dji\b|osmo\b)', caseSensitive: false).hasMatch(encoder.trim());
+
+  // ---------------------------------------------------------------------------
+  // QuickTime / MP4 (moov/mvhd creation time, udta encoder)
+  // ---------------------------------------------------------------------------
+
+  /// Seconds between 1904-01-01 (QuickTime's epoch) and 1970-01-01.
+  static const _qtEpochOffset = 2082844800;
+
+  /// The movie's creation time (UTC, from `moov/mvhd`) and encoder name (`moov/udta` `©enc`/`©too`, or
+  /// `moov/udta/meta/ilst` `©too`, which exiftool shows as Encoder). Walks box headers with seeks, so a
+  /// `moov` after a large `mdat` costs a few small reads; only `mvhd` and `udta` are read whole. Returns null
+  /// when the file is not an ISO/QuickTime file.
+  static Future<({DateTime? created, String? encoder})?> readQuickTime(RandomAccessFile raf) async {
+    final len = await raf.length();
+    var pos = 0;
+    for (var guard = 0; guard < 64 && pos + 8 <= len; guard++) {
+      final box = await _boxAt(raf, pos, len);
+      if (box == null) {
+        return null;
+      }
+      if (box.type == 'moov') {
+        DateTime? created;
+        String? encoder;
+        var p = box.dataStart;
+        for (var g = 0; g < 256 && p + 8 <= box.end; g++) {
+          final child = await _boxAt(raf, p, box.end);
+          if (child == null) {
+            break;
+          }
+          final size = child.end - child.dataStart;
+          if (child.type == 'mvhd' && size >= 8) {
+            created = _mvhdCreated(await _readAt(raf, child.dataStart, math.min(size, 32)));
+          } else if (child.type == 'udta' && size <= 1024 * 1024) {
+            encoder ??= _udtaEncoder(await _readAt(raf, child.dataStart, size));
+          }
+          p = child.end;
+        }
+        return (created: created, encoder: encoder);
+      }
+      pos = box.end;
+    }
+    return null;
+  }
+
+  static const _boxTypes = {'ftyp', 'moov', 'mdat', 'free', 'skip', 'wide', 'uuid', 'pnot', 'meta', 'udta'};
+
+  static Future<({String type, int dataStart, int end})?> _boxAt(RandomAccessFile raf, int pos, int limit) async {
+    final h = await _readAt(raf, pos, 16);
+    if (h.length < 8) {
+      return null;
+    }
+    final d = ByteData.sublistView(h);
+    var size = d.getUint32(0);
+    final type = latin1.decode(h.sublist(4, 8));
+    var header = 8;
+    if (size == 1) {
+      if (h.length < 16) {
+        return null;
+      }
+      size = d.getUint64(8);
+      header = 16;
+    } else if (size == 0) {
+      size = limit - pos;
+    }
+    if (size < header || pos + size > limit) {
+      return null;
+    }
+    if (pos == 0 && !_boxTypes.contains(type)) {
+      return null;
+    }
+    return (type: type, dataStart: pos + header, end: pos + size);
+  }
+
+  static DateTime? _mvhdCreated(Uint8List b) {
+    if (b.length < 8) {
+      return null;
+    }
+    final d = ByteData.sublistView(b);
+    final int secs;
+    if (b[0] == 1) {
+      if (b.length < 12) {
+        return null;
+      }
+      secs = d.getUint64(4);
+    } else {
+      secs = d.getUint32(4);
+    }
+    if (secs <= _qtEpochOffset) {
+      return null; // unset (0) or before 1970
+    }
+    return DateTime.fromMillisecondsSinceEpoch((secs - _qtEpochOffset) * 1000, isUtc: true);
+  }
+
+  /// In-memory child boxes of `b[from, to)` as (type, data start, end).
+  static Iterable<(String, int, int)> _children(Uint8List b, int from, int to) sync* {
+    final d = ByteData.sublistView(b);
+    var p = from;
+    while (p + 8 <= to) {
+      final size = d.getUint32(p);
+      if (size < 8 || p + size > to) {
+        return;
+      }
+      yield (latin1.decode(b.sublist(p + 4, p + 8)), p + 8, p + size);
+      p += size;
+    }
+  }
+
+  static const _encTags = {'\u00a9enc', '\u00a9too'};
+
+  static String? _udtaEncoder(Uint8List b) {
+    for (final (type, start, end) in _children(b, 0, b.length)) {
+      if (_encTags.contains(type) && end - start > 4) {
+        // QuickTime user-data text: 16-bit length, 16-bit language, text.
+        final n = ByteData.sublistView(b).getUint16(start);
+        final textEnd = n > 0 && start + 4 + n <= end ? start + 4 + n : end;
+        final v = _text(b.sublist(start + 4, textEnd));
+        if (v != null) {
+          return v;
+        }
+      }
+      if (type == 'meta') {
+        // ISO meta has 4 bytes of version/flags first; QuickTime meta does not.
+        for (final skip in const [4, 0]) {
+          final v = _ilstEncoder(b, start + skip, end);
+          if (v != null) {
+            return v;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  static String? _ilstEncoder(Uint8List b, int from, int to) {
+    for (final (type, start, end) in _children(b, from, to)) {
+      if (type != 'ilst') {
+        continue;
+      }
+      for (final (item, iStart, iEnd) in _children(b, start, end)) {
+        if (!_encTags.contains(item)) {
+          continue;
+        }
+        for (final (dt, dStart, dEnd) in _children(b, iStart, iEnd)) {
+          if (dt == 'data' && dEnd - dStart > 8) {
+            final v = _text(b.sublist(dStart + 8, dEnd));
+            if (v != null) {
+              return v;
+            }
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  static String? _text(List<int> bytes) {
+    final v = utf8.decode(bytes, allowMalformed: true).replaceAll('\u0000', '').trim();
+    return v.isEmpty || v.length > 64 ? null : v;
   }
 
   // ---------------------------------------------------------------------------

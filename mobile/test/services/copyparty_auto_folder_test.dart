@@ -156,6 +156,57 @@ Uint8List jpegWithExif({String make = 'Arashi Vision', String model = 'Insta360 
   ]);
 }
 
+/// A minimal MP4 like a DJI Osmo 360 .OSV: ftyp, mdat, then moov with mvhd (UTC creation time) and the encoder
+/// name in udta/meta/ilst ©too ([ilst] true) or in udta ©too. Synthetic.
+Uint8List quickTimeFile({required DateTime createdUtc, required String encoder, bool ilst = true}) {
+  Uint8List box(String type, List<int> data) {
+    final b = ByteData(8)..setUint32(0, data.length + 8);
+    return Uint8List.fromList([...b.buffer.asUint8List(0, 4), ...latin1.encode(type), ...data]);
+  }
+
+  final secs = createdUtc.millisecondsSinceEpoch ~/ 1000 + 2082844800;
+  final mvhd = ByteData(100)
+    ..setUint32(4, secs)
+    ..setUint32(8, secs)
+    ..setUint32(12, 1000)
+    ..setUint32(16, 5000)
+    ..setUint32(20, 0x00010000)
+    ..setUint16(24, 0x0100)
+    ..setUint32(36, 0x00010000)
+    ..setUint32(52, 0x00010000)
+    ..setUint32(68, 0x40000000)
+    ..setUint32(96, 2);
+  final text = utf8.encode(encoder);
+  final Uint8List udta;
+  if (ilst) {
+    final data = box('data', [0, 0, 0, 1, 0, 0, 0, 0, ...text]);
+    final hdlr = box('hdlr', [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      ...ascii.encode('mdir'),
+      ...ascii.encode('appl'),
+      ...List.filled(9, 0),
+    ]);
+    udta = box('udta', box('meta', [0, 0, 0, 0, ...hdlr, ...box('ilst', box('\u00a9too', data))]));
+  } else {
+    final len = ByteData(4)
+      ..setUint16(0, text.length)
+      ..setUint16(2, 0x55c4);
+    udta = box('udta', box('\u00a9too', [...len.buffer.asUint8List(), ...text]));
+  }
+  return Uint8List.fromList([
+    ...box('ftyp', [...ascii.encode('isom'), 0, 0, 2, 0, ...ascii.encode('isommp41')]),
+    ...box('mdat', List.filled(4096, 0)),
+    ...box('moov', [...box('mvhd', mvhd.buffer.asUint8List()), ...udta]),
+  ]);
+}
+
 UploadSet setOf(String id, List<String> paths) => UploadSet(
   id: id,
   files: [
@@ -487,6 +538,103 @@ void main() {
         setOf('s', ['/card/GX010123.MP4']),
       ]);
       expect(plan.folderBySet['s'], '2026-05-03 Camera');
+    });
+  });
+
+  group('DJI Osmo 360 (.OSV): camera from the QuickTime encoder, day from the UTC recording time', () {
+    // Bug: CAM_20261127021054_0001_D.OSV (camera clock still on UTC+11) was filed as "Cancun 2026-11-27 Camera";
+    // it was recorded at 2026-11-26 15:10:55 UTC = 10:10 on 11-26 in Cancún (UTC-5), and exiftool shows
+    // Encoder "Osmo 360".
+    late Directory tmp;
+    setUp(() => tmp = Directory.systemTemp.createTempSync('cp_osv_'));
+    tearDown(() => tmp.deleteSync(recursive: true));
+    final created = DateTime.utc(2026, 11, 26, 15, 10, 55);
+
+    test('the model is the encoder and the day is the phone-local day of the UTC time', () async {
+      final f = File('${tmp.path}/CAM_20261127021054_0001_D.OSV')
+        ..writeAsBytesSync(quickTimeFile(createdUtc: created, encoder: 'Osmo 360'));
+      final info = await CameraInfoReader(zoneOffsetAt: (_) => const Duration(hours: -5)).read(f.path);
+      expect(info.model, 'Osmo 360');
+      expect(info.day, '2026-11-26');
+      expect(shortCameraName(info.model, make: info.make), 'Osmo 360');
+      // The same file read on a phone still on Australian time gives that day.
+      final aus = await CameraInfoReader(zoneOffsetAt: (_) => const Duration(hours: 11)).read(f.path);
+      expect(aus.day, '2026-11-27');
+    });
+
+    test('the encoder in udta ©too (QuickTime user data) is read too', () async {
+      final f = File('${tmp.path}/CAM_20261127021054_0002_D.OSV')
+        ..writeAsBytesSync(quickTimeFile(createdUtc: created, encoder: 'Osmo 360', ilst: false));
+      final info = await CameraInfoReader(zoneOffsetAt: (_) => const Duration(hours: -5)).read(f.path);
+      expect(info.model, 'Osmo 360');
+      expect(info.day, '2026-11-26');
+    });
+
+    test('a software encoder (ffmpeg) is never a camera name, and the name day stays', () async {
+      final f = File('${tmp.path}/CAM_20261127021054_0003_D.OSV')
+        ..writeAsBytesSync(quickTimeFile(createdUtc: created, encoder: 'Lavf60.16.100'));
+      final info = await CameraInfoReader(zoneOffsetAt: (_) => const Duration(hours: -5)).read(f.path);
+      expect(info.model, isNull);
+      expect(info.day, '2026-11-27');
+    });
+
+    test('exiftool (the reference parser) reads the same encoder and time from this synthetic file', () async {
+      final exiftool = [
+        '/opt/homebrew/bin/exiftool',
+        '/usr/bin/exiftool',
+        '/usr/local/bin/exiftool',
+      ].where((p) => File(p).existsSync()).firstOrNull;
+      if (exiftool == null) {
+        markTestSkipped('exiftool not installed');
+        return;
+      }
+      for (final ilst in [true, false]) {
+        final f = File('${tmp.path}/CAM_20261127021054_000${ilst ? 4 : 5}_D.OSV')
+          ..writeAsBytesSync(quickTimeFile(createdUtc: created, encoder: 'Osmo 360', ilst: ilst));
+        final r = await Process.run(exiftool, ['-api', 'LargeFileSupport=1', '-s3', '-Encoder', '-CreateDate', f.path]);
+        expect((r.stdout as String).trim().split('\n'), ['Osmo 360', '2026:11:26 15:10:55'], reason: 'ilst=$ilst');
+      }
+    });
+
+    test('dayAtOffset', () {
+      expect(CameraInfoReader.dayAtOffset(DateTime.utc(2026, 11, 26, 23, 30), const Duration(hours: 1)), '2026-11-27');
+      expect(CameraInfoReader.dayAtOffset(DateTime.utc(2026, 11, 27, 2), const Duration(hours: -5)), '2026-11-26');
+    });
+  });
+
+  group('a capture set partly uploaded before stays in that folder', () {
+    // Bug: CAM_…_0001 and _0006 .OSV were in the user's own folder; their .LRF previews went to a new automatic
+    // folder, splitting the capture.
+    CopypartyReceipt receipt(String url) => CopypartyReceipt(
+      filename: 'x',
+      localPath: '/card/x',
+      sizeBytes: 1,
+      sha512File: 'h',
+      wark: 'w' * 44,
+      uploadTimestamp: DateTime.utc(2026, 11, 26),
+      copypartyUrl: url,
+    );
+
+    test('the receipt\'s folder wins over the planned name, and the upload path is used as it is', () async {
+      final svc = AutoFolderService(
+        readInfo: (_) async => const CameraFileInfo(model: 'Osmo 360', day: '2026-11-23'),
+        placeNames: (_, _) async => const [],
+        phoneLocation: () async => null,
+        now: () => DateTime(2026, 12, 1),
+      );
+      final split = setOf('s1', ['/card/CAM_20261124010000_0001_D.OSV', '/card/CAM_20261124010000_0001_D.LRF']);
+      split.files.first.existingReceipt = receipt(
+        'https://cp.example.test/uploads/Engagement%20shoot/CAM_20261124010000_0001_D.OSV',
+      );
+      final fresh = setOf('s2', ['/card/CAM_20261124020000_0002_D.OSV']);
+      final plan = await svc.plan([split, fresh]);
+      expect(plan.folderBySet['s1'], '/uploads/Engagement shoot');
+      expect(plan.folderBySet['s2'], '2026-11-23 Osmo 360');
+      expect(autoFolderUploadPath('/uploads', plan.folderBySet['s1']!), '/uploads/Engagement shoot');
+      expect(autoFolderUploadPath('/uploads', plan.folderBySet['s2']!), '/uploads/2026-11-23 Osmo 360');
+      // Renaming other folders keeps it; renaming it applies.
+      expect(plan.renamed({'2026-11-23 Osmo 360': 'Trip'}).folderBySet['s1'], '/uploads/Engagement shoot');
+      expect(plan.renamed({'/uploads/Engagement shoot': 'Other'}).folderBySet['s1'], 'Other');
     });
   });
 }

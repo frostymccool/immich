@@ -264,6 +264,7 @@ class _AddFoldersSelectionPageState extends ConsumerState<_AddFoldersSelectionPa
 
   /// Why the scan offered nothing (folder unreadable, no files, no camera files, all already queued).
   String? _emptyReason;
+  String? _leftOutNote;
   final Set<String> _selectedPaths = {};
   final Map<String, UploadDestination> _destinationOverrides = {};
   bool _adding = false;
@@ -361,6 +362,7 @@ class _AddFoldersSelectionPageState extends ConsumerState<_AddFoldersSelectionPa
         return;
       }
       _emptyReason = scanned.reports.isEmpty ? null : scanned.reports.first.emptyReason;
+      _leftOutNote = notMediaNote(scanned.reports.expand((r) => r.notMedia).toList());
       _planning = _plan(sets);
       setState(() {
         _sets = sets;
@@ -550,6 +552,7 @@ class _AddFoldersSelectionPageState extends ConsumerState<_AddFoldersSelectionPa
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (_leftOutNote != null) _LeftOutNote(text: _leftOutNote!),
                 // Where the added files go, with the same name choices as the first import's options.
                 _DestinationBanner(
                   planning: _planningFolders,
@@ -1598,6 +1601,7 @@ class _OptionsStepState extends ConsumerState<_OptionsStep> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (widget.session.leftOutNote != null) _LeftOutNote(text: widget.session.leftOutNote!),
                 // Q1: show where these files will be uploaded before starting.
                 _DestinationBanner(
                   planning: _planningFolders,
@@ -2132,6 +2136,32 @@ class _FolderChoice extends StatelessWidget {
             Icon(Icons.arrow_drop_down_rounded, size: 22, color: primary),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Files the scan left out because they are named like camera footage but are not photos or videos.
+class _LeftOutNote extends StatelessWidget {
+  final String text;
+  const _LeftOutNote({required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline_rounded, size: 18, color: context.colorScheme.onSurfaceVariant),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: context.textTheme.bodySmall?.copyWith(color: context.colorScheme.onSurfaceVariant),
+            ),
+          ),
+        ],
       ),
     );
   }
