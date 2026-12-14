@@ -131,3 +131,10 @@ def test_mqtt_page_is_served_without_a_token(app):  # noqa: F811
     status, body, headers = call(base, "GET", "/mqtt", token=None, raw=True)
     assert status == 200 and headers["Content-Type"].startswith("text/html")
     assert b"pw" not in body and b"user:" not in body and b"ImmichBridge/" in body
+
+
+@pytest.mark.parametrize("broker,target", [("192.168.1.50:1883", "http://192.168.1.50/"), ("broker.example:8883", "http://broker.example/"),
+                                           ("192.168.1.50:9001", "http://192.168.1.50:9001/"), ("broker", "http://broker/")])
+def test_broker_address_is_a_link_to_the_machine(broker, target):
+    page = mqtt_page.render("", "", broker, "")
+    assert f'<a href="{target}">{broker}</a>' in page

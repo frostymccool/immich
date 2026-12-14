@@ -31,6 +31,7 @@ LEGACY = [
 ]
 
 CHANGELOG = [
+    ("2026-12-14", "The broker address in the header is a link to that machine."),
     ("2026-12-10", "Envelope topics <root>/online and <root>/state (root set by mqtt_envelope_root), "
                    "published next to the legacy tree; this page."),
     ("2026-11-29", "ImmichBridge/state/uploads (browser uploads, bridge 0.14.0)."),
@@ -58,6 +59,18 @@ def rows(root: str) -> list[dict]:
     return out
 
 
+_SERVICE_PORTS = {"1883", "8883", "22", "53"}  # not web ports: link the host itself
+
+
+def broker_link(broker: str) -> str:
+    """The broker address as a link to that machine (MQTT ports are not web pages, so http://<host>/)."""
+    if not broker:
+        return "switched off"
+    host, _, port = broker.rpartition(":") if broker.count(":") == 1 else (broker, "", "")
+    target = f"http://{host}/" if not port or port in _SERVICE_PORTS else f"http://{host}:{port}/"
+    return f'<a href="{html.escape(target)}">{html.escape(broker)}</a>'
+
+
 def render(root: str, owner: str, broker: str, build: str) -> str:
     e = html.escape
     trs = "".join(
@@ -81,7 +94,7 @@ pre{{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;max-wid
 </style></head><body>
 <h1>immich-bridge</h1>
 <p class=muted>Owner: {e(owner) if owner else 'not set (setting mqtt_owner)'} · version {e(__version__)}{' · build ' + e(build) if build else ''} ·
-last updated {e(CHANGELOG[0][0])} (topics) · broker {e(broker) if broker else 'switched off'} ·
+last updated {e(CHANGELOG[0][0])} (topics) · broker {broker_link(broker)} ·
 <a href="/llms.txt">llms.txt</a></p>
 {note}
 <h2>Topics</h2><div class=scroll><table><tr><th>Topic</th><th>Description</th><th>Example payload</th><th>Retained</th>

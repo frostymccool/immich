@@ -5,6 +5,11 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.6 - broker address on /mqtt is a link
+
+- The `/mqtt` page header links the broker address to that machine (`http://<host>/`; MQTT, SSH and DNS ports are not
+  web pages, so the link drops them). Other ports are kept.
+
 ## 0.14.5 - browser upload follows the app's 329 folder rules
 
 - Files named like camera footage whose first bytes are not a photo or video (camera-app thumbnails such as
