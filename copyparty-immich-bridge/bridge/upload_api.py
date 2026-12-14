@@ -389,8 +389,18 @@ class UploadRoutes:
             places_on_day = places_on_day_from(immich, offset)
             place_names = place_names_from(immich.reverse_geocode)
         triggers = self.proxy.store.public(uid)["settings"]["trigger_extensions"]
+        earlier = None
+        if self.proxy.receipts is not None:
+            vol = (self.proxy.store.public(uid)["volume"] or "").rstrip("/")
+
+            def earlier(name: str, size: int):
+                # the folder inside the person's own volume where this file was confirmed before ("" = the root)
+                folder = self.proxy.receipts.folder_of(uid, name, size)
+                if folder is None or not vol or not (folder == vol or folder.startswith(vol + "/")):
+                    return None
+                return folder[len(vol):].strip("/")
         try:
-            h._send_json(200, self.planner.round(uid, body, triggers, places_on_day, place_names))
+            h._send_json(200, self.planner.round(uid, body, triggers, places_on_day, place_names, earlier))
         except PlanError as ex:
             raise UploadError(400, "invalid", str(ex))
 

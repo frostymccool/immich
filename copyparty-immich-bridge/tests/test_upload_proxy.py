@@ -683,9 +683,13 @@ def test_plan_and_receipts_over_http(site):
     import base64 as b64
 
     data = bytes(5000)
-    st, plan = call(site, "POST", "/api/upload/plan", {"plan_id": ans["plan_id"], "ranges": [
-        {"id": n["id"], "pos": n["pos"], "data": b64.b64encode(data[n["pos"]:n["pos"] + n["len"]]).decode()} for n in ans["need"]]},
-        token=tok)
+    plan = ans
+    for _ in range(10):  # trailer, then (no camera model yet) the QuickTime check, as the app does
+        if "need" not in plan:
+            break
+        st, plan = call(site, "POST", "/api/upload/plan", {"plan_id": plan["plan_id"], "ranges": [
+            {"id": n["id"], "pos": n["pos"], "data": b64.b64encode(data[n["pos"]:n["pos"] + n["len"]]).decode()}
+            for n in plan["need"]]}, token=tok)
     assert st == 200 and plan["groups"][0]["folder"] == "2026-05-02 Camera" and len(plan["groups"][0]["files"]) == 2
     st, body = call(site, "GET", "/api/upload/receipts?pending=1", token=tok)
     assert st == 200 and body == {"receipts": []}
@@ -720,3 +724,48 @@ def test_llms_txt_mentions_uploads_only_when_they_are_on():
     assert "ImmichBridge/state/uploads" in llms_txt(cfg) and "/api/upload/handshake" in llms_txt(cfg)
     cfg.copyparty_url = ""
     assert "/api/upload" not in llms_txt(cfg) and "state/uploads" not in llms_txt(cfg)
+
+
+def test_a_403_says_the_device_may_be_blocked(proxy):
+    # a real 403: a valid login on someone else's volume (a banned address also gets 403 on everything)
+    with pytest.raises(UploadError) as ex:
+        proxy.save_login("alice", "127.0.0.9", "alice", "apw", "/bob")
+    assert "did not accept" in ex.value.message and "24 hours" in ex.value.message
+    # a refused chunk/handshake with 403 says the same; a 401 just asks for the password
+    from bridge.upload_proxy import UploadProxy as UP
+
+    class R:
+        def __init__(self, code):
+            self.status_code, self.text = code, ""
+
+    assert "24 hours" in proxy._refusal("alice", R(403), "handshake").message
+    assert "24 hours" not in proxy._refusal("alice", R(401), "handshake").message
+    assert UP
+
+
+def test_a_capture_partly_uploaded_before_is_planned_into_the_same_folder(site):
+    import base64 as b64
+
+    _, a = call(site, "POST", "/api/session", {"email": "alice@example.test", "password": "pw-a"})
+    tok = a["token"]
+    call(site, "POST", "/api/upload/login", {"password": "apw"}, token=tok)
+    osv = os.urandom(5000)
+    st, h = call(site, "POST", "/api/upload/handshake", {"folder": "Engagement shoot", "name": "CAM_20261124010000_0001_D.OSV",
+                                                         "size": len(osv), "lmod": 1, "hash": ids_of(osv)}, token=tok)
+    send_all(site.proxy, "alice", osv, h["need"], h["wark"])
+    st, h = call(site, "POST", "/api/upload/handshake", {"folder": "Engagement shoot", "name": "CAM_20261124010000_0001_D.OSV",
+                                                         "size": len(osv), "lmod": 1, "hash": ids_of(osv)}, token=tok)
+    assert h["complete"] and h["receipt"]
+    # later the .LRF preview of the same capture is picked together with its .OSV
+    files = [{"id": "1", "path": "card/CAM_20261124010000_0001_D.OSV", "size": len(osv), "mtime": 0, "mday": "2026-11-24"},
+             {"id": "2", "path": "card/CAM_20261124010000_0001_D.LRF", "size": 300, "mtime": 0, "mday": "2026-11-24"}]
+    body = {"files": files, "today": "2026-12-01"}
+    for _ in range(10):
+        st, ans = call(site, "POST", "/api/upload/plan", body, token=tok)
+        assert st == 200, ans
+        if "need" not in ans:
+            break
+        data = {"1": osv, "2": bytes(300)}
+        body = {"plan_id": ans["plan_id"], "ranges": [{"id": n["id"], "pos": n["pos"], "data": b64.b64encode(
+            data[n["id"]][n["pos"]:n["pos"] + n["len"]]).decode()} for n in ans["need"]]}
+    assert [g["folder"] for g in ans["groups"]] == ["Engagement shoot"] and ans["groups"][0]["earlier"] is True

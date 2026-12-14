@@ -311,9 +311,13 @@
     picked = list; deleteThisRun = false;
     show('planCard', true); $('groups').textContent = ''; $('planNote').textContent = 'Looking at ' + list.length + ' file' + (list.length === 1 ? '' : 's') + '…';
     show('optDelWrap', !!writable && canDelete); $('optDelete').checked = !!writable && me.settings.delete_originals;
-    var files = list.map(function (x, i) { return { id: String(i), path: x.rel, size: x.file.size, mtime: x.file.lastModified, mday: localDay(x.file.lastModified) }; });
-    var body = { files: files, today: localDay(Date.now()), utc_offset_min: -new Date().getTimezoneOffset() };
-    (function round(b, n) {
+    var tz = ''; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { tz = ''; }
+    // the first 16 bytes of each file: the bridge leaves out files that are not what their name says (camera-app
+    // thumbnails named like footage), as the phone app does
+    Promise.all(list.map(function (x) { return x.file.slice(0, 16).arrayBuffer().then(b64).catch(function () { return null; }); })).then(function (heads) {
+    var files = list.map(function (x, i) { var f = { id: String(i), path: x.rel, size: x.file.size, mtime: x.file.lastModified, mday: localDay(x.file.lastModified) }; if (heads[i] !== null) { f.head = heads[i]; } return f; });
+    var body = { files: files, today: localDay(Date.now()), utc_offset_min: -new Date().getTimezoneOffset(), tz: tz };
+    return (function round(b, n) {
       return call('POST', '/api/upload/plan', b).then(function (ans) {
         if (!ans.need) { return ans; }
         if (n > 60) { throw new Error('planning took too many rounds'); }
@@ -321,7 +325,7 @@
           return list[+r.id].file.slice(r.pos, r.pos + r.len).arrayBuffer().then(function (buf) { return { id: r.id, pos: r.pos, data: b64(buf) }; });
         })).then(function (ranges) { return round({ plan_id: ans.plan_id, ranges: ranges }, n + 1); });
       });
-    })(body, 0).then(function (ans) { plan = ans; return showPlan(); }).catch(function (e) { $('planNote').textContent = 'Could not plan this upload: ' + e.message; });
+    })(body, 0); }).then(function (ans) { plan = ans; return showPlan(); }).catch(function (e) { $('planNote').textContent = 'Could not plan this upload: ' + e.message; });
   }
   function destOf(g) {
     if (me.settings.auto_folders) { return g.folder; }
@@ -332,9 +336,9 @@
     var box = $('groups'); box.textContent = '';
     var grouped = 0, folders = {};
     plan.groups.forEach(function (g) { grouped += g.files.length; g.dest = destOf(g); folders[g.dest] = 1; });
-    var skipped = picked.length - grouped;
+    var notMedia = (plan.not_media || []).length, skipped = picked.length - grouped - notMedia;
     $('planNote').textContent = plan.groups.length + ' group' + (plan.groups.length === 1 ? '' : 's') + ', ' + grouped + ' file' + (grouped === 1 ? '' : 's') +
-      (skipped ? ' · ' + skipped + ' not camera files (skipped)' : '') + '. Checking what is already on the server…';
+      (skipped ? ' · ' + skipped + ' not camera files (skipped)' : '') + (plan.not_media_note ? ' · ' + plan.not_media_note : '') + '. Checking what is already on the server…';
     // what is already there: a final file with the same size and no .PARTIAL
     return Promise.all(Object.keys(folders).map(function (f) {
       return call('GET', '/api/upload/ls?folder=' + encodeURIComponent(f)).then(function (j) { return [f, j]; }).catch(function () { return [f, null]; });
@@ -371,6 +375,7 @@
         } else {
           d.appendChild(el('div', { class: 'muted' }, '→ /' + (g.dest || '')));
         }
+        if (g.earlier) { d.appendChild(el('div', { class: 'muted' }, 'Part of this capture is already in this folder, so the rest goes there too.')); }
         d.appendChild(el('div', { class: 'gfiles muted' }, g.files.map(function (f) { return f.name + (f.there ? ' (already there)' : ''); }).join(' · ')));
         box.appendChild(d);
       });

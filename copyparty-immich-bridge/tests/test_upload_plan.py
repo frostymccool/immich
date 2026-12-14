@@ -8,6 +8,7 @@ import base64
 import shutil
 import struct
 import subprocess
+from datetime import datetime, timezone
 
 import pytest
 
@@ -436,3 +437,145 @@ def test_places_on_day_asks_the_persons_immich_for_that_local_day():
     assert places_on_day_from(c, utc_offset_min=-300)("2026-10-25") == ["Testtown", "Otherville", "Test State"]
     assert c.bodies[0]["takenAfter"] == "2026-10-25T05:00:00Z" and c.bodies[0]["takenBefore"] == "2026-10-26T05:00:00Z"
     assert place_names_from(lambda lat, lon: [{"city": "Testville", "state": "Test State"}])(1, 2) == ["Testville", "Test State"]
+
+
+# ------------------------------------------------------------------------------------------------ app build 329 ---
+# The app's copyparty_file_pairer_test.dart / copyparty_auto_folder_test.dart cases added in build 329.
+
+from bridge.upload_plan import (day_at_offset, header_matches, is_dji_encoder, not_media_note, offset_from,  # noqa: E402
+                                read_quicktime, split_not_media)
+
+MP4_HEAD = bytes([0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6F, 0x6D, 0, 0, 2, 0, 0x69, 0x73, 0x6F, 0x6D])
+PIXELS = bytes((i * 37 + 11) & 0xFF for i in range(64))
+
+
+def test_header_rules():
+    assert header_matches("insv", MP4_HEAD) is True
+    assert header_matches("osv", bytes([0, 0, 0, 8]) + b"mdat") is True
+    assert header_matches("mov", bytes([0, 0, 0, 8]) + b"wide") is True
+    assert header_matches("insv", PIXELS) is False
+    assert header_matches("insp", bytes([0xFF, 0xD8, 0xFF, 0xE1])) is True
+    assert header_matches("insp", PIXELS) is False
+    assert header_matches("dng", bytes([0x49, 0x49, 42, 0])) is True
+    assert header_matches("orf", bytes([0x49, 0x49, 0x52, 0x4F])) is True
+    assert header_matches("nef", bytes([0x4D, 0x4D, 0, 42])) is True
+    assert header_matches("nef", PIXELS) is False
+    assert header_matches("mp4", b"") is False
+    assert header_matches("srt", PIXELS) is None and header_matches("png", PIXELS) is None
+
+
+def test_thumbnail_stubs_are_left_out_and_named_the_real_file_is_kept():
+    files = [f("VID_20261023_130457_00_028.insv"), f("IMG_20261023_130500_00_031.insp"),
+             f("VID_20261023_140000_00_029.insv"), f("GX010123.SRT"), f("._VID_20261023_130457_00_028.insv")]
+    files[0].head, files[1].head, files[2].head = PIXELS[:16], PIXELS[:16], MP4_HEAD[:16]
+    files[3].head, files[4].head = PIXELS[:16], PIXELS[:16]  # no rule for .SRT; hidden files are never judged
+    kept, bad = split_not_media(files)
+    assert [x.name for x in bad] == ["VID_20261023_130457_00_028.insv", "IMG_20261023_130500_00_031.insp"]
+    assert [x.name for g in pair_files(kept) for x in g.files] == ["VID_20261023_140000_00_029.insv"]
+    note = not_media_note([x.name for x in bad])
+    assert "2 files were left out" in note and "not a photo or video" in note
+    assert "1 file was left out" in not_media_note(["a.insv"]) and not_media_note([]) is None
+    # a file whose head was not sent is never judged
+    unsent = f("VID_20261023_150000_00_030.insv")
+    assert split_not_media([unsent]) == ([unsent], [])
+
+
+def quicktime_file(created_utc: int, encoder: str, ilst: bool = True) -> bytes:
+    """The app test's quickTimeFile: ftyp, mdat, then moov with mvhd and the encoder in udta/meta/ilst or udta."""
+    def box(typ: str, data: bytes) -> bytes:
+        return struct.pack(">I", len(data) + 8) + typ.encode("latin-1") + data
+
+    secs = created_utc + 2082844800
+    mvhd = bytearray(100)
+    struct.pack_into(">IIII", mvhd, 4, secs, secs, 1000, 5000)
+    struct.pack_into(">I", mvhd, 20, 0x00010000)
+    struct.pack_into(">H", mvhd, 24, 0x0100)
+    for off, v in ((36, 0x00010000), (52, 0x00010000), (68, 0x40000000), (96, 2)):
+        struct.pack_into(">I", mvhd, off, v)
+    text = encoder.encode()
+    if ilst:
+        data = box("data", bytes([0, 0, 0, 1, 0, 0, 0, 0]) + text)
+        hdlr = box("hdlr", bytes(8) + b"mdir" + b"appl" + bytes(9))
+        udta = box("udta", box("meta", bytes(4) + hdlr + box("ilst", box("©too", data))))
+    else:
+        udta = box("udta", box("©too", struct.pack(">HH", len(text), 0x55C4) + text))
+    return (box("ftyp", b"isom" + bytes([0, 0, 2, 0]) + b"isommp41") + box("mdat", bytes(4096))
+            + box("moov", box("mvhd", bytes(mvhd)) + udta))
+
+
+CREATED = int(datetime(2026, 11, 26, 15, 10, 55, tzinfo=timezone.utc).timestamp())
+
+
+def test_osmo_model_from_the_encoder_and_day_from_the_utc_time_in_the_phones_zone():
+    data = quicktime_file(CREATED, "Osmo 360")
+    cancun = read_camera_info("CAM_20261127021054_0001_D.OSV", whole(data), offset_from("America/Cancun", None))
+    assert cancun.model == "Osmo 360" and cancun.day == "2026-11-26"
+    assert short_camera_name(cancun.model, cancun.make) == "Osmo 360"
+    aus = read_camera_info("CAM_20261127021054_0001_D.OSV", whole(data), offset_from("Australia/Sydney", None))
+    assert aus.day == "2026-11-27"  # the same file on a phone still on Australian time
+    fixed = read_camera_info("CAM_20261127021054_0001_D.OSV", whole(data), offset_from(None, -300))
+    assert fixed.day == "2026-11-26"  # no zone name: the page's fixed offset
+
+
+def test_osmo_encoder_in_udta_and_software_encoders_are_not_cameras():
+    udta = read_camera_info("CAM_20261127021054_0002_D.OSV", whole(quicktime_file(CREATED, "Osmo 360", ilst=False)),
+                            offset_from(None, -300))
+    assert udta.model == "Osmo 360" and udta.day == "2026-11-26"
+    ffmpeg = read_camera_info("CAM_20261127021054_0003_D.OSV", whole(quicktime_file(CREATED, "Lavf60.16.100")),
+                              offset_from(None, -300))
+    assert ffmpeg.model is None and ffmpeg.day == "2026-11-27"  # the name's day stays
+    assert is_dji_encoder("DJI Mini 4 Pro") and not is_dji_encoder("Lavf60.3.100") and not is_dji_encoder(None)
+    assert read_quicktime(whole(b"not a movie at all, just text" * 3)) is None
+
+
+@pytest.mark.skipif(shutil.which("exiftool") is None, reason="exiftool not installed")
+@pytest.mark.parametrize("ilst", [True, False])
+def test_exiftool_reads_the_same_encoder_and_time_from_the_synthetic_osmo_file(tmp_path, ilst):
+    p = tmp_path / "CAM_20261127021054_0004_D.OSV"
+    p.write_bytes(quicktime_file(CREATED, "Osmo 360", ilst=ilst))
+    out = subprocess.run(["exiftool", "-api", "LargeFileSupport=1", "-s3", "-Encoder", "-CreateDate", str(p)],
+                         capture_output=True, text=True).stdout
+    assert out.strip().split("\n") == ["Osmo 360", "2026:11:26 15:10:55"]
+    assert read_quicktime(FileRanges(str(p))) == (CREATED, "Osmo 360")
+
+
+def test_day_at_offset():
+    assert day_at_offset(int(datetime(2026, 11, 26, 23, 30, tzinfo=timezone.utc).timestamp()), 60) == "2026-11-27"
+    assert day_at_offset(int(datetime(2026, 11, 27, 2, tzinfo=timezone.utc).timestamp()), -300) == "2026-11-26"
+
+
+def test_osmo_through_plan_rounds_reads_only_box_headers_mvhd_and_udta():
+    data = quicktime_file(CREATED, "Osmo 360")
+    data = data[:0] + data  # mdat stands in for the video; a real one is GBs, read never
+    files = {"CAM_20261127021054_0001_D.OSV": data, "CAM_20261127021054_0001_D.LRF": MP4_HEAD + bytes(300)}
+    body = {"files": [{"id": n, "path": f"card/{n}", "size": len(b), "mtime": 0, "mday": "2026-11-27",
+                       "head": base64.b64encode(b[:16]).decode()} for n, b in files.items()],
+            "today": "2026-12-01", "tz": "America/Cancun"}
+    p = Planner()
+    for _ in range(20):
+        ans = p.round("alice", body, ["lrv", "insv", "insp"], None, None)
+        if "need" not in ans:
+            break
+        body = {"plan_id": ans["plan_id"], "ranges": [{"id": n["id"], "pos": n["pos"], "data": base64.b64encode(
+            files[n["id"]][n["pos"]:n["pos"] + n["len"]]).decode()} for n in ans["need"]]}
+    assert [g["folder"] for g in ans["groups"]] == ["2026-11-26 Osmo 360"]
+    assert ans["not_media"] == [] and ans["not_media_note"] is None
+
+
+def test_stubs_through_plan_rounds_are_reported():
+    body = {"files": [{"id": "a", "path": "cache/VID_20261023_130457_00_028.insv", "size": 467712, "mtime": 0,
+                       "head": base64.b64encode(PIXELS[:16]).decode()}], "today": "2026-12-01"}
+    ans = Planner().round("alice", body, ["lrv", "insv", "insp"], None, None)
+    assert ans["groups"] == [] and ans["not_media"] == ["a"] and "1 file was left out" in ans["not_media_note"]
+
+
+def test_a_capture_partly_uploaded_before_stays_in_that_folder():
+    """The app's earlierFolderOf: the receipt's folder wins over the planned name, so one capture is never split."""
+    split = Group(id="s1", dir="card", files=[f("CAM_20261124010000_0001_D.OSV", d="card"), f("CAM_20261124010000_0001_D.LRF", d="card")])
+    fresh = Group(id="s2", dir="card", files=[f("CAM_20261124020000_0002_D.OSV", d="card")])
+    info = CameraInfo(model="Osmo 360", day="2026-11-23")
+    earlier = {("CAM_20261124010000_0001_D.OSV", 1000): "Engagement shoot"}
+    plan = by_id(build_plan([split, fresh], {"s1": info, "s2": info}, "2026-12-01", None, None,
+                            lambda name, size: earlier.get((name, size))))
+    assert plan["s1"]["folder"] == "Engagement shoot" and plan["s1"]["earlier"] is True
+    assert plan["s2"]["folder"] == "2026-11-23 Osmo 360" and plan["s2"]["earlier"] is False

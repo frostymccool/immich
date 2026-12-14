@@ -495,8 +495,15 @@ class UploadProxy:
             self._say("warn", f"copyparty refused {uid}'s login; their browser uploads stopped until they enter the password again")
             log.warning("copyparty refused %s's login (HTTP %d at %s): their uploads stop until a new password is saved",
                         uid, code, where)
-            return UploadError(401, "needs_password", "copyparty refused your login or write access. "
-                               "Enter your copyparty password again.", detail=f"HTTP {code} at {where}")
+            if code == 403:
+                # live copyparty: a wrong password answers 401; 403 = no write access here, or this device's address
+                # is banned (for 24 h, after several wrong passwords), which also answers 403 to everything
+                return UploadError(401, "needs_password", "copyparty refused this (403): your login can't write here, "
+                                   "or this device is blocked for up to 24 hours after several wrong passwords. Enter "
+                                   "your copyparty password again later, or ask whoever runs copyparty.",
+                                   detail=f"HTTP {code} at {where}")
+            return UploadError(401, "needs_password", "copyparty refused your login. Enter your copyparty password "
+                               "again.", detail=f"HTTP {code} at {where}")
         if code == 404:
             self.guard.refused(uid, notfound=True)
             return UploadError(404, "notFound", "That folder was not found on copyparty.", detail=f"HTTP 404 at {where}")
@@ -537,6 +544,10 @@ class UploadProxy:
                           headers=self._headers(cp_user, password, ip))
         if resp.status_code in (401, 403):
             self.guard.login_failed(uid, ip)
+            if resp.status_code == 403:
+                raise UploadError(401, "auth", "copyparty did not accept that login (403): a wrong password, or this "
+                                  "device is blocked for up to 24 hours after several wrong ones. Wait before trying "
+                                  "again.", detail="HTTP 403")
             raise UploadError(401, "auth", "copyparty did not accept that password.", detail=f"HTTP {resp.status_code}")
         if resp.status_code != 200:
             raise self._refusal(uid, resp, "login check")

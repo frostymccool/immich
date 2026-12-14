@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
 PLAN_VERSION = 1
@@ -73,6 +73,7 @@ class PlanFile:
     size: int
     mtime_ms: int
     mday: str = ""  # the browser's local day of mtime, YYYY-MM-DD
+    head: bytes | None = None  # the file's first bytes (HEADER_BYTES), for the content check; None = not sent
 
 
 @dataclass
@@ -83,13 +84,64 @@ class Group:
     triggers: set[str] = field(default_factory=set)
 
 
+HEADER_BYTES = 16
+ISO_VIDEO = {"mp4", "mov", "m4v", "insv", "lrv", "osv", "lrf", "360", "cr3"}
+ISO_BOX_TYPES = {"ftyp", "moov", "mdat", "wide", "free", "skip", "pnot", "uuid"}
+JPEG_TYPE = {"jpg", "jpeg", "insp"}
+TIFF_RAW = {"dng", "nef", "arw", "cr2", "orf", "rw2"}
+
+
+def header_matches(ext: str, head: bytes) -> bool | None:
+    """The app's CopypartyFilePairer.headerMatches (build 329): does a file's first bytes fit its extension? None =
+    no rule for that type. Videos need an ISO box type at byte 4, JPEG-type photos FF D8 FF, TIFF-type RAW a TIFF
+    header. Catches the Insta360 app's cache thumbnails named like real captures."""
+    if ext in ISO_VIDEO:
+        return len(head) >= 8 and head[4:8].decode("latin-1") in ISO_BOX_TYPES
+    if ext in JPEG_TYPE:
+        return len(head) >= 3 and head[0] == 0xFF and head[1] == 0xD8 and head[2] == 0xFF
+    if ext in TIFF_RAW:
+        if len(head) < 4:
+            return False
+        ii = head[0] == 0x49 and head[1] == 0x49
+        mm = head[0] == 0x4D and head[1] == 0x4D
+        return (ii and ((head[2] == 42 and head[3] == 0) or (head[2] == 0x52 and head[3] in (0x4F, 0x53))
+                        or (head[2] == 0x55 and head[3] == 0))) or \
+            (mm and ((head[2] == 0 and head[3] == 42) or (head[2] == 0x4F and head[3] == 0x52)))
+    return None
+
+
+def is_hidden(f: PlanFile) -> bool:
+    return any(p.startswith(".") and p not in (".", "..") for p in f.path.split("/"))
+
+
+def split_not_media(files: list[PlanFile]) -> tuple[list[PlanFile], list[PlanFile]]:
+    """(kept, not_media): a file is left out only when its first bytes were sent and do not fit its type."""
+    kept, bad = [], []
+    for f in files:
+        if not is_hidden(f) and f.head is not None and header_matches(ext_of(f.name), f.head) is False:
+            bad.append(f)
+        else:
+            kept.append(f)
+    return kept, bad
+
+
+def not_media_note(names: list[str]) -> str | None:
+    """The app's notMediaNote: one sentence about files left out, or None."""
+    if not names:
+        return None
+    n = len(names)
+    return (f"{n} file{' was' if n == 1 else 's were'} left out: named like camera footage but not a photo or video "
+            f"inside (for example {', '.join(names[:2])}). These are usually thumbnails a camera app keeps in its "
+            "cache; the real files are elsewhere.")
+
+
 def pair_files(files: list[PlanFile], trigger_extensions: list[str] | None = None) -> list[Group]:
     """The app's pairFiles: per folder, groups started by a trigger file, an Immich photo/video/RAW or a camera
     original; same-stem side files join; a side file alone and anything hidden are skipped."""
     triggers = [e.lower() for e in (TRIGGER_DEFAULT if trigger_extensions is None else trigger_extensions)]
     by_dir: dict[str, list[PlanFile]] = {}
     for f in files:
-        if any(p.startswith(".") and p not in (".", "..") for p in f.path.split("/")):
+        if is_hidden(f):
             continue
         d = f.path[: f.path.rfind("/")] if "/" in f.path else ""
         by_dir.setdefault(d, []).append(f)
@@ -336,15 +388,153 @@ def day_from_filename(name: str) -> str | None:
     return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
 
 
-def read_camera_info(name: str, src: Ranges) -> CameraInfo:
-    """The app's CameraInfoReader.read: name date, EXIF of a photo's first 256 KiB, the Insta360 trailer. Raises
-    NeedRange when bytes are missing; never fails on bad data."""
+OffsetAt = Callable[[int], int]  # unix seconds (UTC) -> the phone's offset from UTC in minutes at that instant
+
+
+def read_camera_info(name: str, src: Ranges, offset_at: OffsetAt | None = None) -> CameraInfo:
+    """The app's CameraInfoReader.read: name date, EXIF of a photo's first 256 KiB, the Insta360 trailer, and for a
+    video without a model the QuickTime encoder (DJI Osmo). Raises NeedRange when bytes are missing; never fails on
+    bad data."""
     info = CameraInfo(day=day_from_filename(name))
     if is_photo(name):
         info = info.merge(parse_exif(src.read_at(0, EXIF_READ_BYTES)))
     if is_photo(name) or is_video(name):
         info = info.merge(read_insta360_trailer(src) or CameraInfo())
+    if is_video(name) and info.model is None:
+        qt = read_quicktime(src)
+        if qt is not None and is_dji_encoder(qt[1]):
+            # DJI Osmo: the model is the encoder ("Osmo 360"); its file-name clock can be on another country's time
+            # (a real card named its Cancun files on Australian time, a day ahead), so the day comes from the UTC
+            # recording time in the phone's zone.
+            created = qt[0]
+            day = info.day if created is None else day_at_offset(created, (offset_at or (lambda _t: 0))(created))
+            info = CameraInfo(make=info.make, model=qt[1], serial=info.serial, day=day, lat=info.lat, lon=info.lon)
     return info
+
+
+def day_at_offset(utc_seconds: int, offset_min: int) -> str:
+    return (datetime.fromtimestamp(utc_seconds, timezone.utc) + timedelta(minutes=offset_min)).strftime("%Y-%m-%d")
+
+
+def is_dji_encoder(encoder: str | None) -> bool:
+    """A QuickTime encoder that is a DJI camera ("Osmo 360", "DJI ..."), not software such as "Lavf60.3.100"."""
+    return encoder is not None and re.match(r"^(dji\b|osmo\b)", encoder.strip(), re.I) is not None
+
+
+QT_EPOCH_OFFSET = 2082844800  # seconds from 1904-01-01 (QuickTime) to 1970-01-01
+QT_BOX_TYPES = {"ftyp", "moov", "mdat", "free", "skip", "wide", "uuid", "pnot", "meta", "udta"}
+ENC_TAGS = {"\u00a9enc", "\u00a9too"}
+
+
+def _box_at(src: Ranges, pos: int, limit: int):
+    h = src.read_at(pos, 16)
+    if len(h) < 8:
+        return None
+    size = struct.unpack_from(">I", h, 0)[0]
+    typ = h[4:8].decode("latin-1")
+    header = 8
+    if size == 1:
+        if len(h) < 16:
+            return None
+        size = struct.unpack_from(">Q", h, 8)[0]
+        header = 16
+    elif size == 0:
+        size = limit - pos
+    if size < header or pos + size > limit:
+        return None
+    if pos == 0 and typ not in QT_BOX_TYPES:
+        return None
+    return typ, pos + header, pos + size
+
+
+def read_quicktime(src: Ranges):
+    """The app's readQuickTime: (creation time as unix seconds from moov/mvhd, encoder from moov/udta) or None when
+    the file is not ISO/QuickTime. Walks box headers only; reads mvhd and udta (at most 1 MiB) whole."""
+    ln, pos = src.size, 0
+    for _ in range(64):
+        if pos + 8 > ln:
+            return None
+        box = _box_at(src, pos, ln)
+        if box is None:
+            return None
+        typ, start, end = box
+        if typ == "moov":
+            created = encoder = None
+            p = start
+            for _ in range(256):
+                if p + 8 > end:
+                    break
+                child = _box_at(src, p, end)
+                if child is None:
+                    break
+                ctyp, cstart, cend = child
+                size = cend - cstart
+                if ctyp == "mvhd" and size >= 8:
+                    created = _mvhd_created(src.read_at(cstart, min(size, 32)))
+                elif ctyp == "udta" and size <= 1 << 20 and encoder is None:
+                    encoder = _udta_encoder(src.read_at(cstart, size))
+                p = cend
+            return created, encoder
+        pos = end
+    return None
+
+
+def _mvhd_created(b: bytes) -> int | None:
+    if len(b) < 8:
+        return None
+    if b[0] == 1:
+        if len(b) < 12:
+            return None
+        secs = struct.unpack_from(">Q", b, 4)[0]
+    else:
+        secs = struct.unpack_from(">I", b, 4)[0]
+    return None if secs <= QT_EPOCH_OFFSET else secs - QT_EPOCH_OFFSET
+
+
+def _children(b: bytes, frm: int, to: int):
+    p = frm
+    while p + 8 <= to:
+        size = struct.unpack_from(">I", b, p)[0]
+        if size < 8 or p + size > to:
+            return
+        yield b[p + 4:p + 8].decode("latin-1"), p + 8, p + size
+        p += size
+
+
+def _qt_text(raw: bytes) -> str | None:
+    v = raw.decode("utf-8", "replace").replace("\0", "").strip()
+    return None if not v or len(v) > 64 else v
+
+
+def _udta_encoder(b: bytes) -> str | None:
+    for typ, start, end in _children(b, 0, len(b)):
+        if typ in ENC_TAGS and end - start > 4:
+            n = struct.unpack_from(">H", b, start)[0]  # QuickTime user-data text: length, language, text
+            text_end = start + 4 + n if n > 0 and start + 4 + n <= end else end
+            v = _qt_text(b[start + 4:text_end])
+            if v:
+                return v
+        if typ == "meta":
+            for skip in (4, 0):  # ISO meta has 4 bytes of version/flags first; QuickTime meta does not
+                v = _ilst_encoder(b, start + skip, end)
+                if v:
+                    return v
+    return None
+
+
+def _ilst_encoder(b: bytes, frm: int, to: int) -> str | None:
+    for typ, start, end in _children(b, frm, to):
+        if typ != "ilst":
+            continue
+        for item, i_start, i_end in _children(b, start, end):
+            if item not in ENC_TAGS:
+                continue
+            for dt, d_start, d_end in _children(b, i_start, i_end):
+                if dt == "data" and d_end - d_start > 8:
+                    v = _qt_text(b[d_start + 8:d_end])
+                    if v:
+                        return v
+    return None
 
 
 def _find_tiff(b: bytes) -> int | None:
@@ -522,12 +712,12 @@ def _candidates(group: Group) -> list[PlanFile]:
     return sorted((f for f in group.files if rank(f) < 9), key=rank)[:3]
 
 
-def read_set(group: Group, ranges: dict[str, Ranges]) -> CameraInfo:
+def read_set(group: Group, ranges: dict[str, Ranges], offset_at: OffsetAt | None = None) -> CameraInfo:
     """The app's _readSet. Raises NeedRange (with the file id set on it) when bytes are missing."""
     info = CameraInfo()
     for f in _candidates(group):
         try:
-            info = info.merge(read_camera_info(f.name, ranges.setdefault(f.id, Ranges(f.size))))
+            info = info.merge(read_camera_info(f.name, ranges.setdefault(f.id, Ranges(f.size)), offset_at))
         except NeedRange as nr:
             nr.file_id = f.id  # type: ignore[attr-defined]
             raise
@@ -545,6 +735,23 @@ def read_set(group: Group, ranges: dict[str, Ranges]) -> CameraInfo:
 
 
 PlacesOnDay = Callable[[str], list[str]]
+EarlierFolder = Callable[[str, int], "str | None"]  # (file name, size) -> its folder from an earlier upload receipt
+
+
+def offset_from(tz: Any, utc_offset_min: Any) -> OffsetAt:
+    """The phone's offset at an instant: from its IANA zone name when known (summer time right), else the fixed
+    offset the page sent, else UTC."""
+    if isinstance(tz, str) and tz and len(tz) < 64:
+        try:
+            from zoneinfo import ZoneInfo
+
+            zone = ZoneInfo(tz)
+            return lambda t: int(datetime.fromtimestamp(t, zone).utcoffset().total_seconds() // 60)
+        except Exception:  # noqa: BLE001 - unknown zone name: fall back
+            pass
+    fixed = utc_offset_min if isinstance(utc_offset_min, int) and not isinstance(utc_offset_min, bool) and \
+        abs(utc_offset_min) <= 18 * 60 else 0
+    return lambda t: fixed
 PlaceNames = Callable[[float, float], list[str]]
 
 MAX_FILES = 20000
@@ -560,6 +767,8 @@ class PlanSession:
     files: list[PlanFile]
     groups: list[Group]
     today: str
+    offset_at: OffsetAt | None = None
+    not_media: list[PlanFile] = field(default_factory=list)
     ranges: dict[str, Ranges] = field(default_factory=dict)
     at: float = 0.0
     rounds: int = 0
@@ -588,6 +797,12 @@ class Planner:
                 raise PlanError("each file must be an object")
             fid, path, size, mtime = f.get("id"), f.get("path"), f.get("size"), f.get("mtime")
             mday = f.get("mday") or ""
+            head = f.get("head")
+            if head is not None:
+                try:
+                    head = base64.b64decode(head, validate=True)[:64]
+                except (ValueError, TypeError):
+                    raise PlanError("head must be base64")
             if not isinstance(fid, str) or not fid or len(fid) > 64 or fid in seen:
                 raise PlanError("each file needs its own short id")
             if not isinstance(path, str) or not path or len(path) > 4096 or "\\" in path or path.startswith("/"):
@@ -602,11 +817,12 @@ class Planner:
             parts = [p for p in path.split("/") if p not in ("", ".")]
             if any(p == ".." for p in parts) or not parts:
                 raise PlanError("file path may not contain '..'")
-            out.append(PlanFile(id=fid, path="/".join(parts), name=parts[-1], size=size, mtime_ms=mtime, mday=mday))
+            out.append(PlanFile(id=fid, path="/".join(parts), name=parts[-1], size=size, mtime_ms=mtime, mday=mday,
+                                head=head))
         return out
 
     def round(self, uid: str, body: Any, trigger_extensions: list[str], places_on_day: PlacesOnDay | None,
-              place_names: PlaceNames | None) -> dict:
+              place_names: PlaceNames | None, earlier_folder: EarlierFolder | None = None) -> dict:
         """One POST /api/upload/plan: start (files) or continue (plan_id + ranges). Answers `need` or the plan."""
         if not isinstance(body, dict):
             raise PlanError("send a JSON object")
@@ -620,8 +836,10 @@ class Planner:
             today = body.get("today") or date.today().isoformat()
             if not isinstance(today, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", today):
                 raise PlanError("today must be YYYY-MM-DD")
-            sess = PlanSession(id=uuid.uuid4().hex, uid=uid, files=files, groups=pair_files(files, trigger_extensions),
-                               today=today)
+            kept, bad = split_not_media(files)
+            sess = PlanSession(id=uuid.uuid4().hex, uid=uid, files=files, groups=pair_files(kept, trigger_extensions),
+                               today=today, offset_at=offset_from(body.get("tz"), body.get("utc_offset_min")),
+                               not_media=bad)
             with self._lock:
                 self._sessions[sess.id] = sess
         else:
@@ -650,27 +868,30 @@ class Planner:
         budget = ROUND_BYTES
         for g in sess.groups:
             try:
-                infos[g.id] = read_set(g, sess.ranges)
+                infos[g.id] = read_set(g, sess.ranges, sess.offset_at)
             except NeedRange as nr:
                 if nr.length > budget and need:
                     continue  # next round
                 budget -= nr.length
-                # Insta360 footers are 6 bytes: ask for a little more around them so the walk needs fewer rounds
+                # Small reads (Insta360 footers, QuickTime box headers): ask for 4 KiB around them, so a walk
+                # (backwards through a trailer, or forwards through boxes) needs fewer rounds
                 pos, ln = nr.pos, nr.length
                 if ln < 4096:
-                    pos, ln = max(0, nr.pos + nr.length - 4096), 4096
+                    pos, ln = max(0, nr.pos + nr.length // 2 - 2048), 4096
                 need.append({"id": nr.file_id, "pos": pos, "len": min(ln, by_id[nr.file_id].size - pos)})
         if need:
             return {"v": PLAN_VERSION, "plan_id": sess.id, "need": need}
-        result = build_plan(sess.groups, infos, sess.today, places_on_day, place_names)
+        result = build_plan(sess.groups, infos, sess.today, places_on_day, place_names, earlier_folder)
         result["plan_id"] = sess.id
+        result["not_media"] = [f.id for f in sess.not_media]
+        result["not_media_note"] = not_media_note([f.name for f in sess.not_media])
         with self._lock:
             self._sessions.pop(sess.id, None)
         return result
 
 
 def build_plan(groups: list[Group], infos: dict[str, CameraInfo], today: str, places_on_day: PlacesOnDay | None,
-               place_names: PlaceNames | None) -> dict:
+               place_names: PlaceNames | None, earlier_folder: EarlierFolder | None = None) -> dict:
     """The app's AutoFolderService.plan without the phone location (user decision D3)."""
     facts = [SetFacts(set_id=g.id, day=infos[g.id].day or today, info=infos[g.id]) for g in groups]
     options: dict[str, list[str]] = {}
@@ -716,6 +937,20 @@ def build_plan(groups: list[Group], infos: dict[str, CameraInfo], today: str, pl
     out_groups = []
     for g, f in zip(groups, facts):
         folder = plan[g.id]
+        # A set partly uploaded before goes where its other files already are (the app's earlierFolderOf, build 329):
+        # one capture is never split between folders.
+        earlier = None
+        if earlier_folder is not None:
+            for x in g.files:
+                try:
+                    earlier = earlier_folder(x.name, x.size)
+                except Exception:  # noqa: BLE001 - only a better guess; never fail the plan for it
+                    earlier = None
+                if earlier is not None:
+                    break
+        if earlier is not None:
+            folder = earlier
+            alternatives.setdefault(folder, [folder])
         out_groups.append({
             "id": g.id,
             "dir": g.dir,
@@ -727,6 +962,7 @@ def build_plan(groups: list[Group], infos: dict[str, CameraInfo], today: str, pl
             "day": f.day,
             "camera": short_camera_name(f.info.model, f.info.make),
             "place_source": source.get(f.day, ""),
+            "earlier": earlier is not None,
         })
     grouped = {x.id for g in groups for x in g.files}
     return {"v": PLAN_VERSION, "groups": out_groups, "skipped": [], "grouped": len(grouped)}

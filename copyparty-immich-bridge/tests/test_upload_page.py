@@ -55,20 +55,37 @@ def sign_in(page, site, cp_password="apw"):
         page.click("#cpForm button[type=submit]")
 
 
+# A real MP4 header: since app build 329 (ported to the bridge) files whose first bytes are not their type are left
+# out as "not a media file", so test videos must start like one.
+MP4_HEAD = bytes([0, 0, 0, 20, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6F, 0x6D, 0, 0, 2, 0, 0x69, 0x73, 0x6F, 0x6D])
+JS_MP4_HEAD = "[" + ",".join(str(b) for b in MP4_HEAD) + "]"
+
+
+def video_bytes(n: int) -> bytes:
+    return MP4_HEAD + os.urandom(n - len(MP4_HEAD))
+
+
 def camera_files(tmp_path):
     d = tmp_path / "card" / "DCIM"
     d.mkdir(parents=True)
     vid = d / "VID_20260502_143012_00_057.insv"
-    vid.write_bytes(os.urandom(3 * MiB) + insta360_trailer("Insta360 X4", "TESTSERIAL0001"))
+    vid.write_bytes(video_bytes(3 * MiB) + insta360_trailer("Insta360 X4", "TESTSERIAL0001"))
     lrv = d / "LRV_20260502_143012_01_057.lrv"
-    lrv.write_bytes(os.urandom(200_000))
+    lrv.write_bytes(video_bytes(200_000))
     img = d / "IMG_20260502_150000_00_001.jpg"
     img.write_bytes(jpeg_with_exif() + os.urandom(50_000))
     return [vid, lrv, img]
 
 
 def wait_done(page, n, timeout=60):
-    page.wait_for_function(f"document.getElementById('runSum').textContent.indexOf('{n} done') === 0", timeout=timeout * 1000)
+    try:
+        page.wait_for_function(f"document.getElementById('runSum').textContent.indexOf('{n} done') === 0",
+                               timeout=timeout * 1000)
+    except Exception:  # say what the page shows, not just "timeout"
+        state = page.evaluate("""() => ({sum: document.getElementById('runSum').textContent,
+            banner: document.getElementById('runBanner').textContent,
+            files: document.getElementById('files').innerText.slice(0, 1500)})""")
+        raise AssertionError(f"not {n} done: {state} errors={getattr(page, 'errors', None)}")
 
 
 def test_the_worker_hashes_exactly_like_copyparty(page, site):
@@ -121,7 +138,7 @@ def test_files_already_on_the_server_start_unticked_and_need_no_upload(page, sit
 
 
 def test_resume_sends_only_the_missing_chunks(page, site, tmp_path):
-    data = os.urandom(6 * MiB)
+    data = video_bytes(6 * MiB)
     f = tmp_path / "GX010001.MP4"
     f.write_bytes(data)
     os.utime(f, (1_700_000_000, 1_700_000_000))
@@ -144,7 +161,7 @@ def test_resume_sends_only_the_missing_chunks(page, site, tmp_path):
 
 
 def test_a_network_drop_waits_and_resumes_by_itself(page, site, tmp_path):
-    data = os.urandom(3 * MiB)
+    data = video_bytes(3 * MiB)
     f = tmp_path / "GX010002.MP4"
     f.write_bytes(data)
     dropped = {"n": 0}
@@ -182,13 +199,13 @@ def test_a_wrong_copyparty_password_costs_one_request_and_asks_again(page, site)
 def test_desktop_delete_removes_only_checked_originals_and_keeps_a_changed_one(page, site):
     sign_in(page, site)
     page.wait_for_selector("#app:not(.hidden)")
-    page.evaluate("""async () => {
+    page.evaluate("""async () => { const HEAD = """ + JS_MP4_HEAD + """;
         const root = await navigator.storage.getDirectory();
         const card = await root.getDirectoryHandle('card', {create: true});
         for (const [name, n] of [['GX010010.MP4', 2100000], ['GX010011.MP4', 1500000]]) {
             const h = await card.getFileHandle(name, {create: true});
             const w = await h.createWritable();
-            const b = new Uint8Array(n); for (let i = 0; i < n; i++) { b[i] = (i * 7 + n) & 255; }
+            const b = new Uint8Array(n); for (let i = 0; i < n; i++) { b[i] = (i * 7 + n) & 255; } b.set(HEAD, 0);
             await w.write(b); await w.close();
         }
         window.__card = card;
@@ -201,7 +218,7 @@ def test_desktop_delete_removes_only_checked_originals_and_keeps_a_changed_one(p
     wait_done(page, 2)
     # one original is changed after the upload: it must be kept
     page.evaluate("""async () => { const h = await window.__card.getFileHandle('GX010011.MP4');
-        const w = await h.createWritable({keepExistingData: true}); await w.write({type: 'write', position: 0, data: new Uint8Array([1, 2, 3])}); await w.close(); }""")
+        const w = await h.createWritable({keepExistingData: true}); await w.write({type: 'write', position: 100, data: new Uint8Array([1, 2, 3])}); await w.close(); }""")
     site.routes.status_of = lambda uid, rel, size: {"stage": "imported", "detail": "", "immich_type": True}
     page.wait_for_function("document.getElementById('files').textContent.indexOf('original deleted') >= 0", timeout=30000)
     page.wait_for_function("document.getElementById('files').textContent.indexOf('Original kept') >= 0", timeout=30000)
@@ -223,7 +240,8 @@ def test_delete_waits_for_immich(page, site):
         const root = await navigator.storage.getDirectory();
         const card = await root.getDirectoryHandle('card2', {create: true});
         const h = await card.getFileHandle('GX010020.MP4', {create: true});
-        const w = await h.createWritable(); await w.write(new Uint8Array(300000).fill(9)); await w.close();
+        const b = new Uint8Array(300000).fill(9); b.set(""" + JS_MP4_HEAD + """, 0);
+        const w = await h.createWritable(); await w.write(b); await w.close();
         window.__card = card; await window.__bridgeUploadTest.takeDirectory(card);
     }""")
     page.wait_for_selector("#groups select")
@@ -259,7 +277,7 @@ def test_the_page_fits_phone_widths(browser, site, tmp_path, width):
 
 def test_the_admin_uploads_for_the_chosen_person_with_the_bridge_token(page, site, tmp_path):
     f = tmp_path / "GX010030.MP4"
-    f.write_bytes(os.urandom(100_000))
+    f.write_bytes(video_bytes(100_000))
     page.goto(site.base + "/upload")
     page.evaluate("localStorage.setItem('bridgeToken', 'admin-token')")
     page.goto(site.base + "/upload?user=bob")
@@ -366,7 +384,8 @@ def test_android_share_lands_on_the_upload_page_ready_to_plan(browser, real_site
     pg.wait_for_function("!!navigator.serviceWorker.controller")
     # what Android does on Share -> Immich Bridge: a multipart POST of the files to the share target
     pg.evaluate("""async () => { const fd = new FormData();
-        fd.append('files', new File([new Uint8Array(4000).fill(5)], 'GX010040.MP4', {type: 'video/mp4', lastModified: 1700000000000}));
+        const b = new Uint8Array(4000).fill(5); b.set(""" + JS_MP4_HEAD + """, 0);
+        fd.append('files', new File([b], 'GX010040.MP4', {type: 'video/mp4', lastModified: 1700000000000}));
         await fetch('/upload/share', {method: 'POST', body: fd}); }""")
     pg.goto(real_site.on + "/upload?share=1")
     pg.fill("#email", "alice@example.test")
@@ -380,7 +399,7 @@ def test_android_share_lands_on_the_upload_page_ready_to_plan(browser, real_site
     pg.click("#go")
     pg.wait_for_function("document.getElementById('runSum').textContent.indexOf('1 done') === 0", timeout=30000)
     folder = os.listdir(real_site.cp.a)[0]
-    assert (real_site.cp.a / folder / "GX010040.MP4").read_bytes() == bytes([5]) * 4000
+    assert (real_site.cp.a / folder / "GX010040.MP4").read_bytes() == MP4_HEAD + bytes([5]) * (4000 - len(MP4_HEAD))
     ctx.close()
 
 

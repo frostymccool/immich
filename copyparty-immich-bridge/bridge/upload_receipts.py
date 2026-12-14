@@ -77,6 +77,15 @@ class Receipts:
             rows = self._db.execute(q + " ORDER BY id DESC LIMIT ?", (uid, limit)).fetchall()
         return [{k: r[k] for k in PUBLIC} for r in rows]
 
+    def folder_of(self, uid: str, name: str, size: int) -> str | None:
+        """The copyparty folder (vpath, e.g. "/alice/Trip") where a file of this name and size was confirmed before."""
+        with self._lock:
+            r = self._db.execute("SELECT copyparty_url FROM receipts WHERE uid=? AND filename=? AND size_bytes=? "
+                                 "ORDER BY id DESC LIMIT 1", (uid, name, size)).fetchone()
+        if r is None or "/" not in r["copyparty_url"]:
+            return None
+        return r["copyparty_url"].rsplit("/", 1)[0]
+
     def get(self, uid: str, rid: int) -> dict | None:
         with self._lock:
             r = self._db.execute("SELECT * FROM receipts WHERE uid=? AND id=?", (uid, rid)).fetchone()

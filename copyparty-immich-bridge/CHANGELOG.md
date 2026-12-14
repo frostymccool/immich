@@ -5,6 +5,19 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.5 - browser upload follows the app's 329 folder rules
+
+- Files named like camera footage whose first bytes are not a photo or video (camera-app thumbnails such as
+  Insta360's cached `VID_…insv` stubs) are left out of the plan, and the page says so. The page sends each file's first
+  16 bytes for this.
+- DJI Osmo 360 (.OSV): the camera name comes from the video's QuickTime encoder ("Osmo 360") and the day from its UTC
+  recording time in the browser's own time zone, not from the file name's clock (which can be on another country's
+  time).
+- A capture partly uploaded before (a receipt with the same file name and size) is planned into that same folder, so
+  one capture is never split.
+- A copyparty 403 now says the login can't write there, or this device may be blocked for up to 24 hours after several
+  wrong passwords (the live copyparty answers a wrong password with 401 and a banned address with 403).
+
 ## 0.14.4 - envelope MQTT topics (off by default) and a /mqtt page
 
 - New setting `mqtt_envelope_root` (env `MQTT_ENVELOPE_ROOT` or `PUT /api/config`; empty = off). When set, the bridge
