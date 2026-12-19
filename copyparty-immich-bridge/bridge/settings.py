@@ -42,6 +42,7 @@ EDITABLE = (
     "mqtt_envelope_root",
     "mqtt_envelope_tz",
     "mqtt_owner",
+    "mqtt_legacy",
     "public_url",
     "people_root",
     "paused",
@@ -172,7 +173,7 @@ def validate(cfg: Config, changes: dict[str, Any], browse_roots: list[str]) -> d
         else:
             out["people_root"] = ""
 
-    for flag in ("album_from_folder", "auto_fix", "paused"):
+    for flag in ("album_from_folder", "auto_fix", "paused", "mqtt_legacy"):
         if flag in changes:
             raw = changes[flag]
             if isinstance(raw, bool):

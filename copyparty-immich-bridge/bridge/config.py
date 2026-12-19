@@ -105,6 +105,8 @@ class Config:
     mqtt_envelope_root: str = ""
     # IANA zone whose numeric offset the envelope times carry, and the owner named on the /mqtt page
     mqtt_envelope_tz: str = "UTC"
+    # Publish the legacy ImmichBridge/... tree too. Off = retired: its retained topics are cleared from the broker.
+    mqtt_legacy: bool = True
     mqtt_owner: str = ""
     public_url: str = ""
 
@@ -232,6 +234,7 @@ class Config:
             mqtt_url=e.get("MQTT_URL", "").strip(),
             mqtt_envelope_root=e.get("MQTT_ENVELOPE_ROOT", "").strip().strip("/"),
             mqtt_envelope_tz=e.get("MQTT_ENVELOPE_TZ", "UTC").strip() or "UTC",
+            mqtt_legacy=e.get("MQTT_LEGACY", "true").strip().lower() not in ("0", "false", "no", "off"),
             mqtt_owner=e.get("MQTT_OWNER", "").strip(),
             public_url=e.get("PUBLIC_URL", "").strip().rstrip("/"),
             include_extensions=include_extensions,

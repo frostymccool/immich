@@ -199,10 +199,14 @@ def main() -> int:
     def register() -> str | None:
         if not cfg.public_url:
             return None
+        root = "ImmichBridge/" if cfg.mqtt_legacy or not cfg.mqtt_envelope_root else cfg.mqtt_envelope_root + "/"
         return json.dumps({"name": "immich-bridge", "llms_txt_url": cfg.public_url + "/llms.txt", "html_url": cfg.public_url + "/",
-                           "mqtt_prefix": "ImmichBridge/"})
+                           "mqtt_prefix": root})
 
-    mqtt = MqttPublisher(lambda: cfg.mqtt_url, snapshot, register=register)
+    # The legacy tree. Switched off (mqtt_legacy false) it is retired: its retained topics are cleared once.
+    mqtt = MqttPublisher(lambda: cfg.mqtt_url, snapshot, register=lambda: register() if cfg.mqtt_legacy else None,
+                         prefix=lambda: "ImmichBridge/" if cfg.mqtt_legacy else "",
+                         retired=lambda: "" if cfg.mqtt_legacy else "ImmichBridge/")
     mqtt.start()
 
     # The same state as envelope topics (one configurable root, JSON envelope, offset times), in parallel
@@ -215,7 +219,8 @@ def main() -> int:
                                         legacy.get("state/autofix"), legacy.get("state/links"), legacy.get("state/uploads"))}
 
     mqtt_env = MqttPublisher(lambda: cfg.mqtt_url, envelope_snapshot, prefix=lambda: cfg.mqtt_envelope_root + "/" if cfg.mqtt_envelope_root else "",
-                             online=lambda: (envelope.use_zone(cfg.mqtt_envelope_tz), ("online", envelope.online(True)))[1], will=lambda: ("online", envelope.online(False)), tag="-env")
+                             online=lambda: (envelope.use_zone(cfg.mqtt_envelope_tz), ("online", envelope.online(True)))[1], will=lambda: ("online", envelope.online(False)), tag="-env",
+                             register=lambda: None if cfg.mqtt_legacy else register())
     mqtt_env.start()
     geofix.mqtt = mqtt
 

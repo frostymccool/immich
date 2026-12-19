@@ -5,6 +5,15 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.7 - the legacy MQTT tree can be retired cleanly
+
+- New setting `mqtt_legacy` (env `MQTT_LEGACY`, default on). Switched off, the `ImmichBridge/...` tree is retired: it is
+  no longer published, and one short connection with no last will clears every retained topic it used (`node`,
+  `state/*`, `device/version`), so nothing stale stays on the broker. Runs again at each start while off (harmless).
+- The device-index register message follows: it names the envelope root once the legacy tree is off.
+- `/mqtt` and `/llms.txt` now say the legacy tree is switched off as soon as nothing reads it (no fixed 30-day wait),
+  and list it as retired once it is.
+
 ## 0.14.6 - broker address on /mqtt is a link
 
 - The `/mqtt` page header links the broker address to that machine (`http://<host>/`; MQTT, SSH and DNS ports are not

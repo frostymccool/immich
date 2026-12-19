@@ -11,7 +11,7 @@ import json
 
 from bridge import __version__, envelope
 
-LEGACY_RETIRES = "about 30 days after the envelope topics first appear"
+LEGACY_RETIRES = "as soon as nothing reads it; its retained messages are then cleared"
 
 # (suffix, description, example payload) for the legacy tree, all retained except the event
 LEGACY = [
@@ -31,6 +31,8 @@ LEGACY = [
 ]
 
 CHANGELOG = [
+    ("2026-12-18", "Envelope topics live. Legacy ImmichBridge/ tree: switched off as soon as nothing reads it (setting "
+                   "mqtt_legacy), and its retained messages are cleared then, so nothing stale stays on the broker."),
     ("2026-12-14", "The broker address in the header is a link to that machine."),
     ("2026-12-10", "Envelope topics <root>/online and <root>/state (root set by mqtt_envelope_root), "
                    "published next to the legacy tree; this page."),
@@ -71,15 +73,27 @@ def broker_link(broker: str) -> str:
     return f'<a href="{html.escape(target)}">{html.escape(broker)}</a>'
 
 
-def render(root: str, owner: str, broker: str, build: str) -> str:
+def status(legacy: bool, root: str, legacy_on: bool) -> str:
+    if not legacy:
+        return "current"
+    return "legacy, switched off " + html.escape(LEGACY_RETIRES) if root and legacy_on else "legacy"
+
+
+def render(root: str, owner: str, legacy_on: bool, broker: str, build: str) -> str:
     e = html.escape
     trs = "".join(
         f"<tr><td class=t>{e(r['topic'])}</td><td>{e(r['desc'])}</td><td><pre>{e(r['example'])}</pre></td>"
         f"<td>{'yes' if r['retained'] else 'no'}</td><td>{e(r['ttl'])}</td>"
-        f"<td>{'legacy, retires ' + e(LEGACY_RETIRES) if r['legacy'] and root else ('legacy' if r['legacy'] else 'current')}</td></tr>"
-        for r in rows(root))
-    note = ("" if root else "<p class=warn>The envelope topics are switched off on this bridge (setting "
-            "<code>mqtt_envelope_root</code> is empty), so only the legacy tree is published.</p>")
+        f"<td>{status(r['legacy'], root, legacy_on)}</td></tr>"
+        for r in rows(root) if legacy_on or not r["legacy"])
+    if not root:
+        note = ("<p class=warn>The envelope topics are switched off on this bridge (setting "
+                "<code>mqtt_envelope_root</code> is empty), so only the legacy tree is published.</p>")
+    elif not legacy_on:
+        note = "<p class=muted>The legacy ImmichBridge/ tree is retired: no longer published and cleared from the broker.</p>"
+    else:
+        note = ("<p class=muted>The legacy ImmichBridge/ tree is still published for readers that have not moved yet; it is "
+                "switched off " + html.escape(LEGACY_RETIRES) + ".</p>")
     log = "".join(f"<li>{e(d)}: {e(c)}</li>" for d, c in CHANGELOG)
     return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width, initial-scale=1"><title>immich-bridge MQTT</title><style>

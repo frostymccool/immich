@@ -134,12 +134,19 @@ class TokenCheck:
         return verdict, who
 
 
+def legacy_note(cfg: Config) -> str:
+    if not cfg.mqtt_legacy:
+        return "The legacy ImmichBridge/ tree above is retired: no longer published and cleared from the broker"
+    return ("The legacy ImmichBridge/ tree is legacy: it is switched off as soon as nothing reads it, "
+            "and its retained messages are then cleared")
+
+
 def envelope_lines(cfg: Config) -> str:
     root = cfg.mqtt_envelope_root
     if not root:
         return ""
-    return f"""Envelope topics (JSON with schema_version and a timestamp with its UTC offset ({cfg.mqtt_envelope_tz}); same state as above,
-which is legacy and retires ~30 days after these first appear):
+    return f"""Envelope topics (JSON with schema_version and a timestamp with its UTC offset ({cfg.mqtt_envelope_tz}); the current topics.
+{legacy_note(cfg)}):
   {root}/online   {{"schema_version","timestamp","online":true}} retained; last will online:false
   {root}/state    retained envelope every 60 s: version, queue_count, paused, backoff, backoff_reason,
                   backoff_until, imported_count, already_in_immich_count, failed_count, autofix{{<status>_count}},
@@ -158,7 +165,7 @@ geotagged photos. Human page: {page}/ (token required).
 ## Scope for other agents
 Read-only. Nothing here is meant to be changed by other agents; settings need the bridge token, which only the user has.
 
-## MQTT (prefix "ImmichBridge/"{', broker ' + cfg.mqtt_url.split('@')[-1] if cfg.mqtt_url else ', currently switched off'})
+## MQTT (legacy prefix "ImmichBridge/"{' - RETIRED, not published' if not cfg.mqtt_legacy else ''}{', broker ' + cfg.mqtt_url.split('@')[-1] if cfg.mqtt_url else ', currently switched off'})
 State (retained, refreshed at least every 60 s):
   ImmichBridge/node                    ON | OFF (last will: OFF when the bridge stops or loses the connection)
   ImmichBridge/state/updated           ISO-8601 UTC time of the last refresh; older than 5 min = the bridge is down
@@ -664,7 +671,7 @@ def make_handler(
             elif route == "/status/me":
                 self._send_status_me()
             elif route == "/mqtt":
-                body = mqtt_page.render(cfg.mqtt_envelope_root, cfg.mqtt_owner, cfg.mqtt_url.split("@")[-1].split("//")[-1] if cfg.mqtt_url else "",
+                body = mqtt_page.render(cfg.mqtt_envelope_root, cfg.mqtt_owner, cfg.mqtt_legacy, cfg.mqtt_url.split("@")[-1].split("//")[-1] if cfg.mqtt_url else "",
                                         cfg.build or "").encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
