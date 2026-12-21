@@ -197,3 +197,10 @@ def test_retired_tree_is_cleared_from_the_broker_once():
         assert broker.connect.count(b"immich-bridge-clr-") == 1 and b"ImmichBridge/node" not in broker.connect.split(b"immich-bridge-clr-")[1]
     finally:
         pub.stop()
+
+
+def test_ai_profile_declares_no_llm_calls():
+    d = json.loads(envelope.ai_profile())
+    assert d["schema_version"] == "1.0.0" and d["calls"] == [] and d["budget_tokens"] == 0 and OFFSET.match(d["timestamp"])
+    assert "myhost/immich-bridge/ai/profile" in mqtt_page.render("myhost/immich-bridge", "", True, "b:1883", "")
+    assert "myhost/immich-bridge/ai/profile" in llms_txt(cfg(mqtt_url="mqtt://b:1883", mqtt_envelope_root="myhost/immich-bridge"))

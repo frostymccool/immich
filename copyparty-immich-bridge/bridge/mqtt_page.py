@@ -31,6 +31,7 @@ LEGACY = [
 ]
 
 CHANGELOG = [
+    ("2026-12-21", "<root>/ai/profile: declares that the bridge calls no language model (calls: [])."),
     ("2026-12-18", "Envelope topics live. Legacy ImmichBridge/ tree: switched off as soon as nothing reads it (setting "
                    "mqtt_legacy), and its retained messages are cleared then, so nothing stale stays on the broker."),
     ("2026-12-14", "The broker address in the header is a link to that machine."),
@@ -52,6 +53,8 @@ def rows(root: str) -> list[dict]:
              "example": json.dumps(json.loads(envelope.state(__version__, 0, False, {"busy": False}, {"imported": 2286, "duplicate": 8178},
                                                              {"applied": 412}, {"imports": 1, "watching": 1, "last_check": None}, None)), indent=1),
              "retained": True, "ttl": "5 min (refreshed every 60 s)", "legacy": False},
+            {"topic": f"{root}/ai/profile", "desc": "LLM calls this service makes: none (calls is empty, so there is no ai/usage topic)",
+             "example": envelope.ai_profile(), "retained": True, "ttl": "5 min (refreshed every 60 s)", "legacy": False},
         ]
     out += [{"topic": "ImmichBridge/" + t, "desc": d, "example": ex, "retained": True, "ttl": "5 min (refreshed every 60 s)",
              "legacy": True} for t, d, ex in LEGACY]

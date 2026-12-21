@@ -216,7 +216,8 @@ def main() -> int:
         legacy = snapshot()
         b = PRESSURE.describe()
         return {"state": envelope.state(__version__, int(legacy["state/queue"]), cfg.paused, b, state.counts(),
-                                        legacy.get("state/autofix"), legacy.get("state/links"), legacy.get("state/uploads"))}
+                                        legacy.get("state/autofix"), legacy.get("state/links"), legacy.get("state/uploads")),
+                "ai/profile": envelope.ai_profile()}
 
     mqtt_env = MqttPublisher(lambda: cfg.mqtt_url, envelope_snapshot, prefix=lambda: cfg.mqtt_envelope_root + "/" if cfg.mqtt_envelope_root else "",
                              online=lambda: (envelope.use_zone(cfg.mqtt_envelope_tz), ("online", envelope.online(True)))[1], will=lambda: ("online", envelope.online(False)), tag="-env",

@@ -52,6 +52,12 @@ def envelope(**fields) -> str:
     return json.dumps({"schema_version": SCHEMA_VERSION, "timestamp": local_time(), **fields})
 
 
+def ai_profile() -> str:
+    """<root>/ai/profile: the LLM calls this service makes. The bridge makes none (its look-alike matching uses Immich's
+    own local CLIP model, not a language model), so calls is empty and there is no ai/usage topic."""
+    return envelope(calls=[], budget_tokens=0)
+
+
 def online(up: bool) -> str:
     return envelope(online=up)
 

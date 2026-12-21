@@ -5,6 +5,12 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.8 - declares that it calls no language model
+
+- With the envelope topics on, `<root>/ai/profile` is published retained every 60 s:
+  `{"schema_version":"1.0.0","timestamp":"<offset time>","calls":[],"budget_tokens":0}`. The bridge makes no LLM calls (look-alike
+  matching uses Immich's own local CLIP model), so there is no `ai/usage` topic. Listed on `/mqtt` and in `/llms.txt`.
+
 ## 0.14.7 - the legacy MQTT tree can be retired cleanly
 
 - New setting `mqtt_legacy` (env `MQTT_LEGACY`, default on). Switched off, the `ImmichBridge/...` tree is retired: it is

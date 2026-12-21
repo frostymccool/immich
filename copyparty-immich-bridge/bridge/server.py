@@ -151,6 +151,8 @@ def envelope_lines(cfg: Config) -> str:
   {root}/state    retained envelope every 60 s: version, queue_count, paused, backoff, backoff_reason,
                   backoff_until, imported_count, already_in_immich_count, failed_count, autofix{{<status>_count}},
                   links{{..._count, last_check, next_check, last_found_at}}, uploads{{..._count, upload_bps, uploaded_bytes}}
+  {root}/ai/profile  retained {{"schema_version","timestamp","calls":[],"budget_tokens":0}}: the bridge calls no language
+                  model (look-alike matching uses Immich's local CLIP model), so there is no ai/usage topic
 """
 
 
