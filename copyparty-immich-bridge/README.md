@@ -199,7 +199,12 @@ copyparty folder**; the bridge then imports it as usual. Switch it on with `UPLO
   sign in here.
 
 The admin can upload for anyone: the bridge page's **Upload** button opens `/upload?user=<person>` with the bridge
-token (that person's copyparty login is still needed).
+token (that person's copyparty login is still needed, unless the bridge has its own copyparty account, below).
+
+With `COPYPARTY_BRIDGE_SECRET` (installer) the bridge uploads with copyparty's own `bridge` account (write, no
+move/delete, on each person's volume), whose password is only in that root-only file: nobody types or saves a
+copyparty password on the page. The bridge then keeps people apart itself: each person's volume comes from their own
+record (the folder `<name>-<their Immich id>` is volume `/<name>`), never from the page.
 
 ### Install as an app
 

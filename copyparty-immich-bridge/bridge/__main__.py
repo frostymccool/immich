@@ -25,7 +25,7 @@ from bridge.manager import UserManager
 from bridge.router import Router
 from bridge.server import serve
 from bridge.upload_api import UploadRoutes
-from bridge.upload_proxy import UploadProxy, UploadStore, parse_trusted
+from bridge.upload_proxy import ServiceLogin, UploadProxy, UploadStore, parse_trusted, person_volume
 from bridge.upload_receipts import Receipts
 from bridge.settings import SettingsStore
 from bridge.state import StateStore
@@ -274,8 +274,24 @@ def main() -> int:
     threading.Thread(target=link_cleanup_loop, name="link-cleanup", daemon=True).start()
     uploads = None
     if cfg.copyparty_url:
+        def volume_of(uid: str) -> str | None:
+            # the person's copyparty volume, only from their own bridge record (folder <name>-<their Immich id>)
+            if uid == MAIN_ID:
+                rt = manager.runtime(uid)
+                iid = str(((rt.worker.immich_user if rt else None) or {}).get("id") or "")
+                folders = manager.people.main_dirs()
+            else:
+                u = manager.users.get(uid)
+                if u is None:
+                    return None
+                iid, folders = u.immich_id, u.folders
+            return person_volume(folders, iid)
+
+        service = (ServiceLogin(cfg.copyparty_bridge_password_file, cfg.copyparty_bridge_user)
+                   if cfg.copyparty_bridge_password_file else None)
         proxy = UploadProxy(cfg.copyparty_url, UploadStore(os.path.join(data_dir, "uploads.json")),
-                            verify_tls=cfg.copyparty_verify_tls, receipts=Receipts(os.path.join(data_dir, "receipts.db")))
+                            verify_tls=cfg.copyparty_verify_tls, receipts=Receipts(os.path.join(data_dir, "receipts.db")),
+                            service=service, volume_of=volume_of)
 
         def api_key_of(uid: str) -> str:
             if uid == MAIN_ID:
@@ -320,8 +336,10 @@ def main() -> int:
         proxy.event = lambda level, msg: (mqtt.event(level, msg), mqtt.refresh())
         uploads = UploadRoutes(proxy, lambda: cfg.immich_url, lambda: cfg.verify_tls, parse_trusted(cfg.trusted_proxies),
                                manager.describe, api_key_of=api_key_of, status_of=upload_status)
-        log.info("browser uploads on: copyparty at %s, trusted proxies %s", cfg.copyparty_url,
-                 ", ".join(cfg.trusted_proxies) or "none")
+        log.info("browser uploads on: copyparty at %s, trusted proxies %s, %s", cfg.copyparty_url,
+                 ", ".join(cfg.trusted_proxies) or "none",
+                 f"the bridge's own copyparty login ({cfg.copyparty_bridge_user})" if proxy.service_active()
+                 else "each person's own copyparty login")
     httpd = serve(cfg, state, worker, settings, logs, scan_now=wake_sweep.set, manager=manager, geofix=geofix, links=links,
                   uploads=uploads)
 

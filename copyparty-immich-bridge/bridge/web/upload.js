@@ -122,6 +122,7 @@
       fillSettings(j.settings);
       if (j.needs_password) { askPassword(); return; }
       show('cplogin', false); show('app', true);
+      if (j.no_volume) { banner('bad', 'The bridge can\'t tell which copyparty folder is yours, so nothing can be uploaded yet. Ask whoever runs the bridge.'); }
       startWorker(); checkResume(); deliverShare();
     }).catch(function (e) {
       if (e.status === 401 && !adminUser) { LS.del('immichUploadToken'); immichToken = ''; show('signin', true); show('app', false); }

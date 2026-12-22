@@ -140,8 +140,12 @@ class UploadRoutes:
 
     def _me(self, uid: str) -> dict:
         pub = self.proxy.store.public(uid)
-        user, volume = self._defaults(uid)
         d = self.describe(uid) or {}
+        if self.proxy.service_active():
+            vol = self.proxy.volume_for(uid)
+            return {"user": uid, "name": d.get("name", ""), "cp_user": "", "volume": vol, "password_set": False,
+                    "needs_password": False, "service_login": True, "no_volume": not vol, "settings": pub["settings"]}
+        user, volume = self._defaults(uid)
         return {
             "user": uid,
             "name": d.get("name", ""),
@@ -327,9 +331,11 @@ class UploadRoutes:
         uid = self._caller(h, query, body)
         if not uid:
             return
+        if self.proxy.service_active():
+            raise UploadError(409, "not_needed", "No copyparty password is needed: the bridge uploads with its own login.")
         user, volume = self._defaults(uid)
         cp_user = body.get("cp_user", user)
-        vol = body.get("volume", self.proxy.store.public(uid)["volume"] or volume)
+        vol = self.proxy.store.public(uid)["volume"] or volume  # never from the page
         if not isinstance(cp_user, str):
             raise UploadError(400, "invalid", "cp_user must be text")
         self.proxy.save_login(uid, self.ip_of(h), cp_user.strip(), body.get("password"), vol)
@@ -345,7 +351,7 @@ class UploadRoutes:
             rec = self._receipts().get(uid, rid)
             if rec is None:
                 continue
-            vol = self.proxy.store.public(uid)["volume"] or "/"
+            vol = self.proxy.volume_for(uid) or "/"
             rel = rec["copyparty_url"][len(vol.rstrip("/")):].lstrip("/") if rec["copyparty_url"].startswith(vol.rstrip("/") + "/") else ""
             st = {"stage": "on_copyparty", "detail": "", "immich_type": True}
             if rel and self.status_of is not None:
@@ -391,7 +397,7 @@ class UploadRoutes:
         triggers = self.proxy.store.public(uid)["settings"]["trigger_extensions"]
         earlier = None
         if self.proxy.receipts is not None:
-            vol = (self.proxy.store.public(uid)["volume"] or "").rstrip("/")
+            vol = (self.proxy.volume_for(uid) or "").rstrip("/")
 
             def earlier(name: str, size: int):
                 # the folder inside the person's own volume where this file was confirmed before ("" = the root)

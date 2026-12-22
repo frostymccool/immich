@@ -241,11 +241,34 @@ if [ -z "$UPLOADS_GIVEN" ]; then if [ -n "$prev_cp_url" ]; then UPLOADS=1; else 
 [[ "$TRUSTED_PROXIES" =~ ^[0-9A-Fa-f.:/,\ ]*$ ]] || die "TRUSTED_PROXIES must be addresses or networks (for example 192.0.2.10 or 192.0.2.0/24)"
 COPYPARTY_PORT="${COPYPARTY_PORT:-3923}"
 [[ "$COPYPARTY_PORT" =~ ^[0-9]+$ ]] || die "COPYPARTY_PORT must be a number"
+# COPYPARTY_BRIDGE_SECRET = a root-only file on this host holding the password of copyparty's "bridge" account (rw on
+# every person's volume). Then nobody saves a copyparty password on the Upload page. Its FOLDER is mounted read-only
+# (so replacing the file, even by rename, is seen without a restart): keep that folder for this one secret.
+# Remembered; COPYPARTY_BRIDGE_SECRET=none forgets it (each person then saves their own copyparty password again).
+prev_secret=""
+if [ -f "$OVERRIDE" ] && grep -qF "$MARKER" "$OVERRIDE"; then
+  prev_secret="$(sed -n 's/^# COPYPARTY_BRIDGE_SECRET: //p' "$OVERRIDE" | head -n1)"
+fi
+[ -n "${COPYPARTY_BRIDGE_SECRET:-}" ] || COPYPARTY_BRIDGE_SECRET="$prev_secret"
+[ "$COPYPARTY_BRIDGE_SECRET" != "none" ] || COPYPARTY_BRIDGE_SECRET=""
+if [ -n "$COPYPARTY_BRIDGE_SECRET" ]; then
+  [[ "$COPYPARTY_BRIDGE_SECRET" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "COPYPARTY_BRIDGE_SECRET must be an absolute file path (letters, digits, . _ - /)"
+  secret_dir="$(dirname "$COPYPARTY_BRIDGE_SECRET")"; secret_name="$(basename "$COPYPARTY_BRIDGE_SECRET")"
+  [ "$secret_dir" != "/" ] || die "COPYPARTY_BRIDGE_SECRET must sit in its own folder, not in /"
+  # docker would create a missing mount source as a root-owned folder, which then blocks the real file
+  if [ -d "$secret_dir" ] && [ -x "$secret_dir" ]; then
+    [ -f "$COPYPARTY_BRIDGE_SECRET" ] || die "COPYPARTY_BRIDGE_SECRET: $COPYPARTY_BRIDGE_SECRET does not exist yet (create it first, mode 0600)"
+  elif [ ! -e "$secret_dir" ]; then
+    die "COPYPARTY_BRIDGE_SECRET: the folder $secret_dir does not exist yet (create it and the file first)"
+  fi
+fi
 UPLOAD_LINES=""
 if [ "$UPLOADS" = "1" ]; then
   UPLOAD_LINES="      COPYPARTY_URL: http://$CONTAINER:$COPYPARTY_PORT"
   [ -z "$TRUSTED_PROXIES" ] || UPLOAD_LINES="$UPLOAD_LINES
       TRUSTED_PROXIES: \"$TRUSTED_PROXIES\""
+  [ -z "$COPYPARTY_BRIDGE_SECRET" ] || UPLOAD_LINES="$UPLOAD_LINES
+      COPYPARTY_BRIDGE_PASSWORD_FILE: /run/secrets/copyparty-bridge/$secret_name"
 fi
 
 # --- more copyparty containers (optional) ---------------------------------------------
@@ -380,11 +403,17 @@ printf 'IMMICH_API_KEY=%s\nBRIDGE_TOKEN=%s\n' "$KEY" "$TOKEN" > "$ENVFILE"
 printf 'IMMICH_BRIDGE_TOKEN=%s\n' "$TOKEN" > "$HOOKENV"
 umask 022
 
+if [ "$UPLOADS" = "1" ] && [ -n "$COPYPARTY_BRIDGE_SECRET" ]; then
+  EXTRA_VOLUMES="$EXTRA_VOLUMES      - $secret_dir:/run/secrets/copyparty-bridge:ro
+"
+fi
+
 # --- compose override ------------------------------------------------------------
 write_override() {
   {
     echo "$MARKER (delete this file to undo; re-run the installer to update)"
     [ -z "$EXTRA_COPYPARTY" ] || echo "# EXTRA_COPYPARTY: $EXTRA_COPYPARTY"
+    [ -z "$COPYPARTY_BRIDGE_SECRET" ] || echo "# COPYPARTY_BRIDGE_SECRET: $COPYPARTY_BRIDGE_SECRET"
     echo "services:"
     if [ "$1" = "1" ]; then
       cat <<EOF
@@ -461,6 +490,8 @@ echo "Imported first:  ${PRIORITY:-nothing in particular}"
 if [ "$HOOK" = "1" ]; then echo "Instant import:  on (copyparty hook)"; else echo "Instant import:  off (the sweep checks every 15 minutes)"; fi
 if [ "$UPLOADS" = "1" ]; then
   echo "Browser upload:  on, at /upload on the bridge's HTTPS name (a plain http:// address can't upload)."
+  if [ -n "$COPYPARTY_BRIDGE_SECRET" ]; then echo "                 copyparty login: the bridge's own account (password file $COPYPARTY_BRIDGE_SECRET)"
+  else echo "                 copyparty login: each person saves their own on the page"; fi
   [ -n "$TRUSTED_PROXIES" ] || echo "                 TRUSTED_PROXIES is not set: behind an HTTPS reverse proxy, set it to the proxy's address."
 else
   echo "Browser upload:  off (re-run with UPLOADS=1 to switch it on)"

@@ -425,3 +425,28 @@ def test_trusted_proxies_must_be_addresses(box):
     assert r.returncode != 0 and "TRUSTED_PROXIES must be addresses" in (r.stdout + r.stderr)
     r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "TRUSTED_PROXIES": "none"})
     assert r.returncode == 0 and "TRUSTED_PROXIES" not in box.override.read_text().split("BRIDGE_BUILD")[0].split("COPYPARTY_URL")[1]
+
+
+def test_bridge_secret_mounts_its_folder_read_only_and_is_remembered(box, tmp_path):
+    sdir = tmp_path / "secrets"
+    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "COPYPARTY_BRIDGE_SECRET": str(sdir / "copyparty-bridge")})
+    assert r.returncode != 0 and "does not exist yet" in (r.stdout + r.stderr)  # docker would make a folder there
+    sdir.mkdir()
+    (sdir / "copyparty-bridge").write_text("s3cret-never-in-the-override\n")
+    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "COPYPARTY_BRIDGE_SECRET": str(sdir / "copyparty-bridge")})
+    assert r.returncode == 0, r.stdout + r.stderr
+    text = box.override.read_text()
+    assert f"      - {sdir}:/run/secrets/copyparty-bridge:ro\n" in text
+    assert "      COPYPARTY_BRIDGE_PASSWORD_FILE: /run/secrets/copyparty-bridge/copyparty-bridge\n" in text
+    assert "s3cret" not in text and "the bridge's own account" in r.stdout
+    again = box.run()  # update-bridge.sh: no variables
+    assert again.returncode == 0 and box.override.read_text() == text
+    off = box.run(env={"COPYPARTY_BRIDGE_SECRET": "none"})
+    assert off.returncode == 0 and "copyparty-bridge" not in box.override.read_text()
+
+
+def test_bridge_secret_must_be_a_plain_absolute_path(box):
+    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "COPYPARTY_BRIDGE_SECRET": "rel/path"})
+    assert r.returncode != 0 and "absolute file path" in (r.stdout + r.stderr)
+    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "COPYPARTY_BRIDGE_SECRET": "/x:/etc\n      X: y"})
+    assert r.returncode != 0 and "absolute file path" in (r.stdout + r.stderr)

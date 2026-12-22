@@ -135,6 +135,10 @@ class Config:
     # address copyparty sees as the bridge's own (the shared docker network, e.g. http://copyparty:3923).
     copyparty_url: str = ""
     copyparty_verify_tls: bool = True
+    # The bridge's own copyparty account for uploads (rw on every person's volume): a root-only file holding its
+    # password, mounted read-only. Empty = each person saves their own copyparty password (older setups).
+    copyparty_bridge_password_file: str = ""
+    copyparty_bridge_user: str = "bridge"
     # Reverse proxies whose X-Forwarded-For is believed (addresses or networks, e.g. the HTTPS front door).
     trusted_proxies: list[str] = field(default_factory=list)
 
@@ -252,6 +256,8 @@ class Config:
             build=e.get("BRIDGE_BUILD", "").strip()[:60],
             copyparty_url=e.get("COPYPARTY_URL", "").strip().rstrip("/"),
             copyparty_verify_tls=e.get("COPYPARTY_VERIFY_TLS", "true").strip().lower() not in ("0", "false", "no"),
+            copyparty_bridge_password_file=e.get("COPYPARTY_BRIDGE_PASSWORD_FILE", "").strip(),
+            copyparty_bridge_user=e.get("COPYPARTY_BRIDGE_USER", "bridge").strip() or "bridge",
             trusted_proxies=[p for p in e.get("TRUSTED_PROXIES", "").replace(",", " ").split() if p],  # IPv6 has colons
         )
 

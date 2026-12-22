@@ -5,6 +5,20 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.9 - browser upload can use copyparty's own bridge account
+
+- New: `COPYPARTY_BRIDGE_PASSWORD_FILE` (installer: `COPYPARTY_BRIDGE_SECRET=<host file>`, remembered; `none` forgets).
+  copyparty gets one `bridge` account that may write (no move/delete) to each person's volume, and its password lives
+  only in that root-only file, mounted read-only. Nobody saves a copyparty password on the Upload page any more, and
+  the bridge stores none. The file is re-read when it changes, so the password can be replaced without a restart.
+- With that account copyparty no longer keeps people apart, so the bridge does: a person's volume comes only from
+  their own bridge record (their folder `<name>-<their Immich id>` is volume `/<name>`), never from anything the page
+  sends. A person with no such folder can't upload and the page says so.
+- A refused bridge login pauses everyone's uploads with no further requests to copyparty until the file changes; a
+  403 where the bridge may not write stops only that person.
+- An upload started with a person's own login finishes under the bridge account (only the missing chunks are sent).
+- Without the file nothing changes, except that the page can no longer choose the volume for a saved login.
+
 ## 0.14.8 - declares that it calls no language model
 
 - With the envelope topics on, `<root>/ai/profile` is published retained every 60 s:

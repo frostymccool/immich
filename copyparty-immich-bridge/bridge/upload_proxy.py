@@ -1,7 +1,11 @@
 """Browser uploads: the bridge speaks copyparty's up2k protocol on behalf of the signed-in person.
 
 The page cannot call copyparty itself (copyparty's CORS strips auth and allows only GET/HEAD), so the bridge proxies
-the three up2k calls it needs, with THAT person's own copyparty login:
+the three up2k calls it needs. Two ways to log in to copyparty:
+- the bridge's own service account (COPYPARTY_BRIDGE_PASSWORD_FILE, read from a root-only file, never stored or
+  logged), rw on every person's volume; then the BRIDGE keeps people apart: each person's volume comes only from
+  their own bridge record (the folder <name>-<their Immich id> is volume /<name>), never from the page;
+- otherwise (older setups) THAT person's own copyparty login, saved write-only in uploads.json.
 
     ls         GET  <volume>/<folder>/?ls             what is already there (final files, partials)
     handshake  POST <volume>/<folder>/  {name, size, lmod, hash[]}   -> wark, needed chunk ids, purl
@@ -11,6 +15,8 @@ Rules this module enforces (copyparty bans the source address for 24 h after ~9 
 - Paths are pinned under the person's own volume: no "..", no hidden parts, no absolute paths, no ".PARTIAL" names.
   The browser never names a copyparty URL; chunk targets come from the handshake the bridge itself proxied.
 - A 401/403 from copyparty stops that person's uploads AT ONCE, until they save a password that works. Never retried.
+  With the service account a 401 stops EVERYONE's uploads until the password file changes (it is re-read then), and
+  a 403 counts towards the person's pause (a missing write permission, or this device's address banned).
 - Failed logins: at most 3 per person and per client address an hour (copyparty bans at 9 an hour).
 - 422s and other refusals: the person is paused for a while after 5 in 2 minutes (copyparty bans at 9).
 - X-Forwarded-For to copyparty is exactly one value, the real client address (from the trusted reverse proxy's header
@@ -188,6 +194,64 @@ def pinned_purl(purl: Any, volume: str) -> str:
     if not parts or parts[0] != vol or any(p in (".", "..") for p in parts):
         raise UploadError(502, "server", "copyparty answered with a location outside your upload folder; refused")
     return url_path("/" + vol, parts[1:])
+
+
+def person_volume(folders: list[str], immich_id: str) -> str | None:
+    """The copyparty volume of a person: their folder named <name>-<immich id> is volume /<name>. None when the
+    person has no such folder (or no known Immich id): then nothing is uploaded for them through the service account."""
+    iid = (immich_id or "").strip()
+    if not iid:
+        return None
+    for f in folders or []:
+        base = os.path.basename(str(f).rstrip("/"))
+        if base.endswith("-" + iid):
+            name = base[: -len(iid) - 1]
+            if name and re.fullmatch(r"[A-Za-z0-9._-]{1,64}", name) and not name.startswith("."):
+                return "/" + name
+    return None
+
+
+class ServiceLogin:
+    """The bridge's own copyparty account. The password lives in a root-only file mounted read-only; it is read at
+    start and again whenever the file changes, so rotating it needs no restart. It is never stored elsewhere, put in
+    an answer, or logged."""
+
+    def __init__(self, path: str, user: str = "bridge"):
+        self.path = path
+        self.user = user
+        self._lock = threading.Lock()
+        self._pw: str | None = None
+        self._stamp: tuple | None = None
+        self.refused: str = ""  # why copyparty refused the account; cleared when the file changes
+        self._read()
+
+    def _read(self) -> None:
+        try:
+            st = os.stat(self.path)
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+            if stamp == self._stamp:
+                return
+            with open(self.path, encoding="utf-8") as fh:
+                pw = fh.read().strip()
+        except OSError as ex:
+            if self._stamp is not None or self._pw is None:
+                log.warning("copyparty service password file %s can't be read (%s)", self.path, type(ex).__name__)
+            self._pw, self._stamp = None, None
+            return
+        changed = self._stamp is not None
+        self._pw, self._stamp = (pw or None), stamp
+        if changed:
+            self.refused = ""
+            log.info("copyparty service password file changed; uploads may continue")
+
+    def password(self) -> str | None:
+        with self._lock:
+            self._read()
+            return self._pw
+
+    def refuse(self, why: str) -> None:
+        with self._lock:
+            self.refused = why
 
 
 # -- client address -------------------------------------------------------------------------------------------------
@@ -414,7 +478,10 @@ class _Body:
 class UploadProxy:
     def __init__(self, base_url: str, store: UploadStore, verify_tls: bool = True, session: requests.Session | None = None,
                  clock: Callable[[], float] = time.monotonic, timeout: tuple[float, float] = (5.0, 120.0),
-                 receipts=None):
+                 receipts=None, service: ServiceLogin | None = None,
+                 volume_of: Callable[[str], str | None] | None = None):
+        self.service = service  # the bridge's own copyparty account, when set up
+        self.volume_of = volume_of  # uid -> the person's volume, from their bridge record (service account only)
         self.base_url = base_url.rstrip("/")
         self.store = store
         self.receipts = receipts  # upload_receipts.Receipts: written when copyparty confirms a file complete
@@ -438,6 +505,16 @@ class UploadProxy:
             except Exception:  # noqa: BLE001 - a status message never breaks an upload
                 log.debug("upload event failed", exc_info=True)
 
+    def service_active(self) -> bool:
+        """True when uploads go through the bridge's own copyparty account (its password file is readable)."""
+        return self.service is not None and self.service.password() is not None
+
+    def volume_for(self, uid: str) -> str:
+        """The person's volume ('' = unknown). Service account: from their bridge record only; else the saved one."""
+        if self.service_active():
+            return (self.volume_of(uid) if self.volume_of else None) or ""
+        return self.store.public(uid)["volume"]
+
     def summary(self) -> dict:
         """Counts only (MQTT state/uploads): who is uploading right now, how fast, how it went since the start."""
         now = self.clock()
@@ -447,7 +524,8 @@ class UploadProxy:
             rate = sum(r[2] for r in self._recent) / 60
         return {"people_uploading": people, "bytes_per_s": int(rate), "files_confirmed": self.stats["files"],
                 "chunks": self.stats["chunks"], "bytes": self.stats["bytes"], "failures": self.stats["failures"],
-                "needs_password": len(self.guard._blocked)}
+                "needs_password": 0 if self.service_active() else len(self.guard._blocked),
+                "service_login": self.service_active(), "service_refused": bool(self.service and self.service.refused)}
 
     # -- plumbing -----------------------------------------------------------------------------------------------
 
@@ -461,6 +539,10 @@ class UploadProxy:
         return h
 
     def _login(self, uid: str) -> tuple[str, str, str]:
+        if self.service is not None:
+            pw = self.service.password()
+            if pw is not None:
+                return self._service_login(uid, pw)
         why = self.guard.blocked(uid)
         if why:
             raise UploadError(401, "needs_password", "copyparty refused your saved login. Enter your copyparty password again.",
@@ -474,6 +556,21 @@ class UploadProxy:
                               "and more would get this address banned for a day.", extra={"retry_after": wait})
         return login
 
+    def _service_login(self, uid: str, pw: str) -> tuple[str, str, str]:
+        if self.service.refused:
+            raise UploadError(503, "guard", "Uploads are paused: copyparty refused the bridge's own login. Whoever runs "
+                              "copyparty needs to fix it; the upload carries on by itself after that.",
+                              detail=self.service.refused, extra={"retry_after": 300})
+        vol = self.volume_of(uid) if self.volume_of else None
+        if not vol:
+            raise UploadError(403, "no_volume", "The bridge can't tell which copyparty folder is yours (it needs a folder "
+                              "named <your name>-<your Immich id>). Ask whoever runs the bridge.")
+        wait = self.guard.paused_for(uid)
+        if wait:
+            raise UploadError(429, "guard", f"Uploads paused for {wait} s: copyparty refused several requests in a row, "
+                              "and more would get this address banned for a day.", extra={"retry_after": wait})
+        return self.service.user, pw, clean_volume(vol)
+
     def _send(self, method: str, url: str, **kw) -> requests.Response:
         try:
             return self.http.request(method, url, verify=self.verify_tls, timeout=self.timeout, allow_redirects=False, **kw)
@@ -485,11 +582,48 @@ class UploadProxy:
             raise UploadError(502, "unreachable", "The bridge can't reach copyparty right now. The upload will retry.",
                               detail=type(ex).__name__)
 
-    def _refusal(self, uid: str, resp: requests.Response, where: str) -> UploadError:
+    def _service_login_works(self, uid: str, ip: str) -> bool | None:
+        """After a 403 on a write: copyparty answers a wrong password with 401 on a listing but 403 on a POST. One
+        listing of the person's volume (sent for the same client address, so any ban still lands on that client)
+        tells which: True = the bridge's login is fine, False = copyparty refused it, None = can't tell."""
+        vol = self.volume_of(uid) if self.volume_of else None
+        pw = self.service.password() if self.service else None
+        if not vol or pw is None or not ip:
+            return None
+        try:
+            r = self.http.request("GET", self.base_url + url_path(clean_volume(vol), []) + "?ls", verify=self.verify_tls,
+                                  timeout=self.timeout, allow_redirects=False, headers=self._headers(self.service.user, pw, ip))
+        except requests.RequestException:
+            return None
+        if r.status_code == 401:
+            return False
+        if r.status_code == 200:
+            try:
+                return str(r.json().get("acct") or "") == self.service.user
+            except ValueError:
+                return None
+        return None
+
+    def _refusal(self, uid: str, resp: requests.Response, where: str, ip: str = "") -> UploadError:
         """Maps a non-success copyparty answer, counting it against the guards. Auth refusals block the person."""
         self.stats["failures"] += 1
         code = resp.status_code
         text = (resp.text or "")[:2000]
+        if code in (401, 403) and self.service_active():
+            if code == 403 and self._service_login_works(uid, ip) is False:
+                code = 401
+            if code == 401:
+                self.service.refuse(f"HTTP 401 at {where}")
+                self._say("warn", "copyparty refused the bridge's own login; all browser uploads paused until its password file changes")
+                log.warning("copyparty refused the bridge's service login (HTTP 401 at %s): all browser uploads paused", where)
+                return UploadError(503, "guard", "Uploads are paused: copyparty refused the bridge's own login. Whoever "
+                                   "runs copyparty needs to fix it; the upload carries on by itself after that.",
+                                   detail=f"HTTP 401 at {where}", extra={"retry_after": 300})
+            self.guard.refused(uid)
+            log.warning("copyparty answered 403 for %s at %s (no write permission there, or this address is banned)", uid, where)
+            return UploadError(403, "forbidden", "copyparty refused this (403): the bridge may not write to your folder, "
+                               "or this device is blocked for up to 24 hours after too many refused requests. Ask "
+                               "whoever runs copyparty.", detail=f"HTTP 403 at {where}")
         if code in (401, 403):
             self.guard.block(uid, f"HTTP {code} at {where}")
             self._say("warn", f"copyparty refused {uid}'s login; their browser uploads stopped until they enter the password again")
@@ -531,6 +665,8 @@ class UploadProxy:
 
     def save_login(self, uid: str, ip: str, cp_user: str, password: Any, volume: str) -> dict:
         """Checks a copyparty password with ONE `?ls` of the person's own volume, then saves it (write-only)."""
+        if self.service_active():
+            raise UploadError(409, "not_needed", "No copyparty password is needed: the bridge uploads with its own login.")
         if not isinstance(password, str) or not password or len(password) > 512:
             raise _invalid("send the copyparty password")
         volume = clean_volume(volume)
@@ -570,7 +706,7 @@ class UploadProxy:
         if resp.status_code == 404:
             return {"folder": "/".join(parts), "exists": False, "files": [], "dirs": []}
         if resp.status_code != 200:
-            raise self._refusal(uid, resp, "list")
+            raise self._refusal(uid, resp, "list", ip)
         try:
             body = resp.json()
         except ValueError:
@@ -615,7 +751,7 @@ class UploadProxy:
                           headers=self._headers(cp_user, password, ip, {"Content-Type": "application/json"}))
         self.stats["handshakes"] += 1
         if resp.status_code != 200:
-            raise self._refusal(uid, resp, "handshake")
+            raise self._refusal(uid, resp, "handshake", ip)
         try:
             ans = resp.json()
             wark = str(ans["wark"])
@@ -697,7 +833,7 @@ class UploadProxy:
             with self._lock:
                 self._inflight[uid] -= 1
         if resp.status_code != 200 or not (resp.text or "").startswith("thank"):
-            err = self._refusal(uid, resp, "chunk") if resp.status_code != 200 else UploadError(
+            err = self._refusal(uid, resp, "chunk", ip) if resp.status_code != 200 else UploadError(
                 502, "server", "copyparty did not confirm the chunk", detail=(resp.text or "")[:100])
             err.extra["unread"] = body._left > 0
             raise err
