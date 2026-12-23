@@ -5,6 +5,11 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.12 - works with Immich 4 as well as 3
+
+- Changing a photo's time or place uses PATCH (Immich 4), falling back to PUT (Immich 3 and older).
+- Uploads send `deviceId` / `deviceAssetId` only to servers older than version 3.
+
 ## 0.14.11 - time zones: whole batches in one pass
 
 - The zone a picture states is used even while Immich still reports its old local time just after a change.

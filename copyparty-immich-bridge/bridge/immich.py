@@ -177,11 +177,23 @@ class ImmichClient:
         self._album_lock = threading.Lock()
         # what the page shows so a silent failure (usually a key without album permissions) is visible
         self.album_stats: dict = {"added": 0, "failed": 0, "last_error": None, "last_error_at": None}
+        self._major: int | None = None
 
     def close(self) -> None:
         self._session.close()
 
     # -- server ---------------------------------------------------------------
+
+    def server_major(self) -> int | None:
+        """The server's major version (GET /server/version, no permission needed), or None when it cannot be told."""
+        if self._major is None:
+            try:
+                resp = self._session.get(self._base + "/api/server/version", timeout=self._timeout)
+                resp.raise_for_status()
+                self._major = int(resp.json()["major"])
+            except (requests.RequestException, ValueError, KeyError, TypeError):
+                return None
+        return self._major
 
     def supported_extensions(self) -> set[str]:
         """Image + video extensions the server ingests (without leading dots).
@@ -229,15 +241,14 @@ class ImmichClient:
         mtime_iso = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
         filename = os.path.basename(path)
         data = {
-            # deviceAssetId/deviceId are required by stable (v2) servers and
-            # harmless on newer ones.
-            "deviceAssetId": f"{path}-{stat.st_size}",
-            "deviceId": self._device_id,
             "fileCreatedAt": mtime_iso,
             "fileModifiedAt": mtime_iso,
             "filename": filename,
             "isFavorite": "false",
         }
+        major = self.server_major()
+        if major is not None and major < 3:  # v2 requires these two; v3 dropped them from the API
+            data.update(deviceAssetId=f"{path}-{stat.st_size}", deviceId=self._device_id)
         if sidecar is not None:
             # Immich checks every part's type against `filename` when it is set, so "x.MP4" would refuse the .xmp;
             # without it each part is named by its own filename, which carries the same name for the file
@@ -311,8 +322,12 @@ class ImmichClient:
         return resp.json()
 
     def update_asset(self, asset_id: str, fields: dict) -> None:
-        """PUT /assets/{id} (permission asset.update): place / time in Immich's metadata; the original is not touched."""
-        resp = self._session.put(f"{self._base}/api/assets/{asset_id}", json=fields, timeout=self._timeout)
+        """PATCH /assets/{id} (v4), else PUT (v3 and older; permission asset.update): place / time in Immich's metadata;
+        the original is not touched. Asked afresh each time, so an upgraded server needs no restart."""
+        url = f"{self._base}/api/assets/{asset_id}"
+        resp = self._session.patch(url, json=fields, timeout=self._timeout)
+        if resp.status_code in (404, 405):
+            resp = self._session.put(url, json=fields, timeout=self._timeout)
         self._explain(resp, "update a photo (asset.update)")
 
     def search_places(self, name: str) -> list[dict]:
