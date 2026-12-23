@@ -2651,13 +2651,11 @@ class ImportSessionNotifier extends StateNotifier<ImportSessionState> {
 
   Future<UploadResult> _uploadToImmich(UploadFile file, [Completer<void>? cancelToken, String? overridePath]) async {
     // Read the BYTES from the local staged copy when we have one (batch item 4);
-    // identity fields (deviceAssetId, filename) stay the ORIGINAL so Immich
-    // dedups correctly regardless of where the bytes were read from.
+    // the filename stays the ORIGINAL. Immich dedups by checksum. Immich 4 removed deviceId/deviceAssetId
+    // from uploads, so they are no longer sent.
     final f = File(overridePath ?? file.localPath);
     final sidecar = await _xmpSidecarBytes(file);
-    final fields = {
-      'deviceAssetId': file.localPath,
-      'deviceId': Store.get(StoreKey.deviceId),
+    final fields = <String, String>{
       'fileCreatedAt': DateTime.fromMillisecondsSinceEpoch(file.lastModifiedMs).toUtc().toIso8601String(),
       'fileModifiedAt': DateTime.fromMillisecondsSinceEpoch(file.lastModifiedMs).toUtc().toIso8601String(),
       'isFavorite': 'false',

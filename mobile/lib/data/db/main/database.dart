@@ -160,7 +160,7 @@ class Drift extends $Drift {
   }
 
   @override
-  int get schemaVersion => 38;
+  int get schemaVersion => 39;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -209,9 +209,29 @@ class Drift extends $Drift {
             }
           }
 
-          // The generated migrationSteps knows real upstream versions 1-35 (36-38 carry no drift changes).
+          // Fourth renumbering (v4.0.1 sync): the fork's 36-38 carried no drift changes, but real upstream v36
+          // adds local_asset_entity.unsupported and v37 adds remote_album_entity.is_pinned. A device stored at
+          // 36-38 under the old numbering has real content v35: cap genuine progress by what is really there.
+          if (generatedStepsCurrent > 35) {
+            final hasUnsupported = await customSelect(
+              "SELECT 1 FROM pragma_table_info('local_asset_entity') WHERE name = 'unsupported'",
+            ).getSingleOrNull();
+            if (hasUnsupported == null) {
+              generatedStepsCurrent = 35;
+            }
+          }
+          if (generatedStepsCurrent > 36) {
+            final hasIsPinned = await customSelect(
+              "SELECT 1 FROM pragma_table_info('remote_album_entity') WHERE name = 'is_pinned'",
+            ).getSingleOrNull();
+            if (hasIsPinned == null) {
+              generatedStepsCurrent = 36;
+            }
+          }
+
+          // The generated migrationSteps knows real upstream versions 1-37 (38-39 carry no drift changes).
           // Copyparty's raw-SQL table is handled below, separately (not drift-tracked).
-          final stepsTarget = to < 36 ? to : 35;
+          final stepsTarget = to < 38 ? to : 37;
           if (generatedStepsCurrent < stepsTarget) {
             await m.runMigrationSteps(
               from: generatedStepsCurrent,
@@ -419,9 +439,15 @@ class Drift extends $Drift {
                   await m.createIndex(v35.idxRemoteAssetGroup);
                   await m.createIndex(v35.idxLocalAssetGroup);
                 },
-                from35To38: (m, v38) async {
-                  // No drift-tracked changes: 36-38 only move past this fork's old raw-SQL copyparty
-                  // numbering (35-37), so every installed custom build runs onUpgrade again.
+                from35To36: (m, v36) async {
+                  await m.addColumn(v36.localAssetEntity, v36.localAssetEntity.unsupported);
+                },
+                from36To37: (m, v37) async {
+                  await m.addColumn(v37.remoteAlbumEntity, v37.remoteAlbumEntity.isPinned);
+                },
+                from37To39: (m, v39) async {
+                  // No drift-tracked changes: 38-39 only move past this fork's old copyparty numbering
+                  // (36-38 before the v4.0.1 sync), so every installed custom build runs onUpgrade again.
                 },
               ),
             );

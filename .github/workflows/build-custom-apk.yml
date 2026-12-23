@@ -28,15 +28,15 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Flutter 3.47.2
+      - name: Set up Flutter 3.47.9
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.47.2'
+          flutter-version: '3.47.9'
           channel: stable
           cache: true
 
       - name: Install openapi-generator-cli
-        run: npm install -g @openapitools/openapi-generator-cli@2.41.0
+        run: npm install -g @openapitools/openapi-generator-cli@2.44.0
 
       - name: Generate OpenAPI Dart client
         working-directory: open-api
