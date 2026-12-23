@@ -5,6 +5,11 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.11 - time zones: whole batches in one pass
+
+- The zone a picture states is used even while Immich still reports its old local time just after a change.
+- A file whose zone is still unknown is looked at again after 30 minutes instead of 6 hours.
+
 ## 0.14.10 - video time zones set themselves; problems shown; Scan now on the status tab
 
 - Auto-correct: videos of one batch that Immich still showed in UTC no longer count as evidence of the owner's zone,

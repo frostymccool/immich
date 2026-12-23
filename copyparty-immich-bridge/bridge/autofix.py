@@ -182,10 +182,11 @@ class AutoFix:
 
     def _todo(self) -> list[tuple[str, str]]:
         with self._lock:
-            seen = {r[0]: (r[1], r[2]) for r in self._db.execute("SELECT asset_id,status,checked_at FROM autofix")}
+            seen = {r[0]: (r[1], r[2], r[3] or "") for r in self._db.execute("SELECT asset_id,status,checked_at,reason FROM autofix")}
         cutoff = time.time() - RECHECK_S
+        soon = time.time() - CLOCK_RECHECK_S  # an unknown zone shows the wrong time in Immich: look again sooner
         out = [(p, a) for p, a in self._state.imported_assets()
-               if a not in seen or (seen[a][0] == "review" and seen[a][1] < cutoff)]
+               if a not in seen or (seen[a][0] == "review" and seen[a][1] < (soon if seen[a][2].startswith(ZONE_UNKNOWN) else cutoff))]
         return out[-BATCH:]  # the newest imports (what people look at), still in import order within the batch
 
     # -- Immich lookups ---------------------------------------------------------------------------------------------
@@ -288,7 +289,10 @@ class AutoFix:
                 utc, local = _iso_utc(a.get("fileCreatedAt")), _iso_utc(a.get("localDateTime"))
                 if utc is None or local is None:
                     continue
-                off = int(round((local - utc).total_seconds() / 900.0)) * 15
+                named = None if zone in UNSET_ZONES else tz_of(zone)
+                # the stated zone first: just after a change Immich can still report the old local time beside it
+                gap = utc.replace(tzinfo=timezone.utc).astimezone(named).utcoffset() if named else local - utc
+                off = int(round(gap.total_seconds() / 900.0)) * 15
                 if not off and zone in UNSET_ZONES:
                     continue
                 offsets[off] += 1

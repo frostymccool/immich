@@ -164,3 +164,21 @@ def test_a_clip_with_no_way_to_know_its_zone_is_counted(rig, auto):  # noqa: F81
     assert fix.run_once() == {"review": 1}
     out = fix.describe()
     assert out["no_zone"] == 1 and out["no_zone_files"] == ["VID_20200101_120000_001.mp4"]
+
+
+def test_the_stated_zone_counts_even_while_immich_still_reports_the_old_local_time(rig, auto):  # noqa: F811
+    fix, _, _ = auto
+    rig.stub.assets[:] = [{"id": "a" * 36, "fileCreatedAt": "2026-05-01T05:00:00.000Z", "localDateTime": "2026-05-01T05:00:00.000Z",
+                           "exifInfo": {"timeZone": "UTC+9"}}]
+    assert fix._zone_nearby(datetime(2026, 5, 1, 5, 20), CLIP) == "UTC+09:00"
+
+
+def test_an_unknown_zone_is_retried_sooner_than_other_reviews(rig, auto):  # noqa: F811
+    fix, imported, _ = auto
+    imported(rig.add("Far/VID_20200101_120000_001.mp4", {"CreateDate": "2020:01:01 00:00:00"}),
+             {"latitude": None, "longitude": None, "timeZone": "UTC", "dateTimeOriginal": "2020-01-01T00:00:00.000Z"})
+    fix.run_once()
+    assert fix._todo() == []
+    with fix._lock:
+        fix._db.execute("UPDATE autofix SET checked_at = checked_at - 3600")
+    assert len(fix._todo()) == 1
