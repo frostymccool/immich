@@ -5,6 +5,15 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.10 - video time zones set themselves; problems shown; Scan now on the status tab
+
+- Auto-correct: videos of one batch that Immich still showed in UTC no longer count as evidence of the owner's zone,
+  so the zone of the phone pictures taken then is used (within 3 hours, failing that a day, when they agree).
+- A file moved or renamed after its import is still corrected when the bridge has seen it at its new place.
+- The status tab says how many files have no confirmed time zone and names them (names only with the bridge token).
+- A "Scan now" button on the status tab, with how often folders are checked on their own.
+- Files waiting for review are looked at again once after this update.
+
 ## 0.14.9 - browser upload can use copyparty's own bridge account
 
 - New: `COPYPARTY_BRIDGE_PASSWORD_FILE` (installer: `COPYPARTY_BRIDGE_SECRET=<host file>`, remembered; `none` forgets).

@@ -67,6 +67,8 @@
   /* the health line: each part on its own line when the screen is narrow (an unbreakable line widened the whole page) */
   .health { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 0 0 10px; }
   .health > span { min-width: 0; overflow-wrap: anywhere; }
+  .scanrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 10px; }
+  .scanrow span { min-width: 0; overflow-wrap: anywhere; }
   .lk-stages { font-size: 13px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
   .lk-watch { font-size: 13px; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
   .lk-watch span { min-width: 0; overflow-wrap: anywhere; }
@@ -183,6 +185,8 @@
         <div id="pauseNote"></div>
         <div id="backoffNote"></div>
         <div id="healthLine" class="muted health"></div>
+        <div class="scanrow"><button id="scanHere" class="primary">Scan now</button><span class="muted" id="scanNote"></span></div>
+        <div id="zoneNote" class="errs hidden" style="color:var(--warn);border-color:var(--warn);overflow-wrap:anywhere"></div>
         <div id="alertsAcct"></div>
         <div id="alertsAlbum"></div>
         <div class="strip" id="tiles"></div>
@@ -542,6 +546,16 @@
     renderPaused(s.paused, s.queue);
     renderBackoff(s.backoff);
     renderHealth(s.backoff, s.extras);
+    renderZone(s.extras && s.extras.autofix);
+  }
+  function renderZone(a) {
+    var box = $('zoneNote'), n = (a && a.no_zone) || 0;
+    box.classList.toggle('hidden', !n);
+    if (!n) { return; }
+    var names = a.no_zone_files || [];
+    box.textContent = n + ' file' + (n === 1 ? ' has' : 's have') + ' no confirmed time zone, so Immich may show ' + (n === 1 ? 'it' : 'them') + ' at the wrong time.'
+      + (names.length ? ' ' + names.join(', ') + (n > names.length ? ' and ' + (n - names.length) + ' more' : '') + '.' : '')
+      + ' The bridge sets it by itself once your other photos from then agree on a zone' + (a.on ? '.' : ' (auto-correct is off).');
   }
   function renderHealth(b, x) {
     var box = $('healthLine'); box.textContent = '';
@@ -708,9 +722,13 @@
       $('dot').className = 'dot up'; $('ver').textContent = 'v' + h.version + (h.build ? ' · ' + h.build : '');
     }).catch(function () { $('dot').className = 'dot down'; });
   }
-  $('scan').onclick = function () {
-    api('POST', '/api/scan', {}).then(function () { $('scan').textContent = 'Scanning…'; setTimeout(function () { $('scan').textContent = 'Scan now'; refresh(); }, 1500); });
-  };
+  function scanNow() {
+    var both = [$('scan'), $('scanHere')];
+    var say = function (text) { both.forEach(function (b) { b.textContent = text; }); };
+    api('POST', '/api/scan', {}).then(function () { say('Scanning…'); setTimeout(function () { say('Scan now'); refresh(); }, 1500); });
+  }
+  $('scan').onclick = scanNow;
+  $('scanHere').onclick = scanNow;
 
   $('backfill').onclick = function () {
     api('POST', '/api/albums/backfill', withUser({})).then(function (r) { renderAlbums(r.albums); $('backfillState').textContent = r.started ? ' started…' : ' already running…'; setTimeout(refresh, 1500); });
@@ -719,8 +737,11 @@
   // ---- settings ----------------------------------------------------------------
   function loadConfig() {
     return api('GET', '/api/config').then(function (c) {
-      cfg = c; draft = JSON.parse(JSON.stringify(c.values)); renderSettings(); renderPaused(c.values.paused, null);
+      cfg = c; draft = JSON.parse(JSON.stringify(c.values)); renderScanNote(c.values.sweep_interval); renderSettings(); renderPaused(c.values.paused, null);
     }).catch(function (e) { if (e.message !== 'auth') { $('gateErr').textContent = e.message; } });
+  }
+  function renderScanNote(secs) {
+    $('scanNote').textContent = secs ? 'New files are picked up on their own every ' + (secs >= 60 ? Math.round(secs / 60) + ' min' : secs + ' s') + '. Scan now to skip the wait.' : 'Timed scans are off: press Scan now to pick up new files.';
   }
   function dirty() { return JSON.stringify(draft) !== JSON.stringify(cfg.values); }
   // Folder-per-person: the card follows the person chosen at the top. Their own folder is fixed (shown by name only,

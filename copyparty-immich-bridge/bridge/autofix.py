@@ -41,7 +41,7 @@ CLOSE_S = 600  # one reference photo alone is enough only this close
 AGREE_KM = 5.0  # references further apart than this mean the owner was travelling: not safe to pick one
 RECHECK_S = 6 * 3600
 CLOCK_RECHECK_S = 1800  # an undecided camera clock: new trusted pictures (a clip just corrected) may settle it
-RULES_VERSION = 3  # bump when new rules should look at every file waiting for review again
+RULES_VERSION = 4  # bump when new rules should look at every file waiting for review again
 BATCH = 50  # files per pass: each change makes Immich re-read the file, so big passes overload a small server
 PAUSE_S = float(os.environ.get("AUTO_FIX_PAUSE_S", "6"))  # between two changes: 50 x 6 s spreads a batch over the 5-minute cycle
 SAME_MOMENT = float(os.environ.get("AUTO_FIX_SAME_MOMENT", "0.85"))  # CLIP similarity of two shots of the same moment
@@ -49,11 +49,14 @@ LOOKS_LIKE = float(os.environ.get("AUTO_FIX_LOOKS_LIKE", "0.75"))  # same scene,
 CLOCK_TOL_S = 180  # same-moment pairs must agree on the camera's offset this closely
 CLOCK_MIN_PAIRS = 3
 OUTING_S = 3 * 3600
+ZONE_REACH_S = 24 * 3600  # the widest look for the zone of the owner's other devices, when none is within OUTING_S
+UNSET_ZONES = ("", "UTC", "UTC+0", "UTC-0")  # what Immich shows for a video that states no zone
 MAX_CLOCK_S = 26 * 3600
 SAMPLE = 80  # pictures of one camera compared with the references
 MAX_REFS = 400
 NO_ZONE = "the camera's clock has no time zone, so its true time is not known"
 MANUAL_ZONE = "the camera's clock and time zone are set by hand; waiting for phone pictures of the same moment"
+ZONE_UNKNOWN = "time zone not known yet, so Immich shows this in UTC"
 NO_TRUSTED_REFS = "no pictures from a device with a trusted clock within 15 hours"
 # Cameras whose clock and time zone someone sets by hand (DSLR, mirrorless, compact). A phone sets both from the
 # network, so where a phone picture shows the same moment, the camera's own time zone is the one that is wrong.
@@ -269,29 +272,36 @@ class AutoFix:
         return {**near, "lat": lat, "lon": lon, "outing": len(alike)}, ""
 
     def _zone_nearby(self, instant: datetime, asset_id: str) -> str:
-        """The zone the owner's devices with a trusted clock recorded within 3 hours, when they all agree; else ''."""
+        """The zone the owner's other devices recorded within 3 hours (failing that, a day), when they all agree; else ''.
+        A picture Immich shows without a zone says nothing about where the owner was, so it is not counted - not even one
+        whose instant this bridge proved (the other clips of the same batch, still waiting for their zone)."""
         with self._lock:
             ours = {r[0]: (r[1], r[2] or "", r[3] or "") for r in self._db.execute("SELECT asset_id,status,reason,basis FROM autofix")}
-        offsets: Counter = Counter()
-        names: dict[int, Counter] = {}
-        reach = timedelta(seconds=OUTING_S)
-        for a in self._assets_between(instant - reach, instant + reach):
-            if a.get("id") == asset_id or not self._trusted_clock(a, ours):
-                continue
-            utc, local = _iso_utc(a.get("fileCreatedAt")), _iso_utc(a.get("localDateTime"))
-            if utc is None or local is None:
-                continue
-            off = int(round((local - utc).total_seconds() / 900.0)) * 15
-            offsets[off] += 1
-            zone = (a.get("exifInfo") or {}).get("timeZone") or ""
-            if "/" in zone:
-                names.setdefault(off, Counter())[zone] += 1
-        if len(offsets) != 1:
-            return ""  # none, or the owner crossed zones around then
-        off = next(iter(offsets))
-        if off in names:
-            return names[off].most_common(1)[0][0]
-        return f"UTC{'+' if off >= 0 else '-'}{abs(off) // 60:02d}:{abs(off) % 60:02d}"
+        for reach_s in (OUTING_S, ZONE_REACH_S):
+            offsets: Counter = Counter()
+            names: dict[int, Counter] = {}
+            reach = timedelta(seconds=reach_s)
+            for a in self._assets_between(instant - reach, instant + reach):
+                zone = (a.get("exifInfo") or {}).get("timeZone") or ""
+                if a.get("id") == asset_id or not self._trusted_clock(a, ours):
+                    continue
+                utc, local = _iso_utc(a.get("fileCreatedAt")), _iso_utc(a.get("localDateTime"))
+                if utc is None or local is None:
+                    continue
+                off = int(round((local - utc).total_seconds() / 900.0)) * 15
+                if not off and zone in UNSET_ZONES:
+                    continue
+                offsets[off] += 1
+                if "/" in zone:
+                    names.setdefault(off, Counter())[zone] += 1
+            if len(offsets) > 1:
+                return ""  # the owner crossed zones around then
+            if offsets:
+                off = next(iter(offsets))
+                if off in names:
+                    return names[off].most_common(1)[0][0]
+                return f"UTC{'+' if off >= 0 else '-'}{abs(off) // 60:02d}:{abs(off) % 60:02d}"
+        return ""
 
     def _instant_of(self, f: dict) -> tuple[datetime | None, str]:
         if f["taken"] is None:
@@ -373,6 +383,8 @@ class AutoFix:
         return {**near, "lat": lat, "lon": lon, "outing": len(alike)}, ""
 
     def fix_one(self, path: str, asset_id: str) -> str:
+        if not os.path.exists(path):  # moved or renamed since the import: the same file seen again elsewhere will do
+            path = next((p for p in self._state.paths_of(asset_id) if os.path.exists(p)), path)
         if not os.path.exists(path):
             self._save(asset_id, path, "review", "the file is no longer in the folder")
             return "review"
@@ -454,6 +466,8 @@ class AutoFix:
             self._save(asset_id, path, "has_place", basis=basis)
             return "has_place"
         if place is None and not time_wrong:
+            if zone_from_camera and offset_s and (exif.get("timeZone") or "") in UNSET_ZONES:
+                why = f"{ZONE_UNKNOWN}; {why}"
             self._save(asset_id, path, "review", why, basis=basis)  # basis: where its (right) time came from
             return "review"
         fields: dict = {}
@@ -652,5 +666,10 @@ class AutoFix:
                            "SELECT folder,camera,status,offset_s,zone,pairs,reason FROM clocks ORDER BY checked_at DESC LIMIT ?", (limit,))]
             clock_counts = dict(self._db.execute("SELECT status,count(*) FROM clocks GROUP BY status").fetchall())
             running = self._running
-        return {"running": running, "last_run": self.last_run, "counts": counts, "reasons": reasons, "review": review, "applied": applied,
+            unzoned = "status='review' AND (reason LIKE ? OR reason IN (?,?))"
+            args = (ZONE_UNKNOWN + "%", NO_ZONE, MANUAL_ZONE)
+            no_zone = self._db.execute(f"SELECT count(*) FROM autofix WHERE {unzoned}", args).fetchone()[0]
+            no_zone_files = [os.path.basename(p) for (p,) in self._db.execute(
+                f"SELECT path FROM autofix WHERE {unzoned} ORDER BY path LIMIT ?", (*args, min(limit, 8) if limit else 8))]
+        return {"no_zone": no_zone, "no_zone_files": no_zone_files, "running": running, "last_run": self.last_run, "counts": counts, "reasons": reasons, "review": review, "applied": applied,
                 "clocks": clocks, "clock_counts": clock_counts}

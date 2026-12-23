@@ -134,3 +134,33 @@ def test_nothing_is_changed_while_immich_is_overloaded(rig, auto, monkeypatch): 
     monkeypatch.setattr(PRESSURE, "busy", True)
     assert fix.run_once() == {"held (Immich busy)": 1}
     assert not rig.stub.__dict__.get("asset_updates")
+
+
+def test_clips_still_without_a_zone_do_not_hide_the_zone_of_the_phone_pictures(rig, auto):  # noqa: F811
+    fix, imported, state = auto
+    imported(rig.add("Trip/VID_20260501_012000_002.mp4", {"CreateDate": "2026:05:01 05:20:00"}))
+    sibling = "99999999-9999-9999-9999-999999999999"
+    rig.stub.assets.append({"id": sibling, "fileCreatedAt": "2026-05-01T05:21:00.000Z", "localDateTime": "2026-05-01T05:21:00.000Z",
+                            "exifInfo": {"timeZone": "UTC"}})
+    fix._save(sibling, "/x/b.mp4", "review", "", basis="file")  # proven instant, no zone yet: says nothing about the zone
+    assert fix._zone_nearby(datetime(2026, 5, 1, 5, 20), CLIP) == fix._zone_nearby(datetime(2026, 5, 1, 5, 20), sibling) != ""
+
+
+def test_a_file_moved_after_import_is_still_corrected(rig, auto):  # noqa: F811
+    fix, imported, state = auto
+    old = rig.add("Trip/Ultra/VID_20260501_012000_002.mp4", {"CreateDate": "2026:05:01 05:20:00"})
+    imported(old)
+    new = rig.add("Trip/VID_20260501_012000_002.mp4", {"CreateDate": "2026:05:01 05:20:00"})
+    os.remove(old)
+    st = os.stat(new)
+    state.record_success(new, st.st_size, st.st_mtime, "a" * 40, "duplicate", CLIP)
+    assert fix.run_once() == {"applied": 1}
+
+
+def test_a_clip_with_no_way_to_know_its_zone_is_counted(rig, auto):  # noqa: F811
+    fix, imported, _ = auto
+    imported(rig.add("Far/VID_20200101_120000_001.mp4", {"CreateDate": "2020:01:01 00:00:00"}),
+             {"latitude": None, "longitude": None, "timeZone": "UTC", "dateTimeOriginal": "2020-01-01T00:00:00.000Z"})
+    assert fix.run_once() == {"review": 1}
+    out = fix.describe()
+    assert out["no_zone"] == 1 and out["no_zone_files"] == ["VID_20200101_120000_001.mp4"]

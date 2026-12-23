@@ -64,13 +64,15 @@ def _load_ui() -> bytes:
 
 
 def status_extras(geofix) -> dict:
-    """Counts only (no names or paths): safe for the open /status."""
+    """Counts, plus the names of files with no time zone (dropped for anyone without the bridge token)."""
     out: dict = {}
     auto = getattr(geofix, "autofix", None)
     if auto is not None:
         try:
-            out["autofix"] = {"on": bool(getattr(auto, "enabled", lambda: False)()), "counts": auto.describe(0)["counts"],
-                              "clocks_set": auto.describe(0).get("clock_counts", {}).get("decided", 0)}
+            d = auto.describe(0)
+            out["autofix"] = {"on": bool(getattr(auto, "enabled", lambda: False)()), "counts": d["counts"],
+                              "clocks_set": d.get("clock_counts", {}).get("decided", 0),
+                              "no_zone": d.get("no_zone", 0), "no_zone_files": d.get("no_zone_files", [])}
         except Exception:
             pass
     stacker = getattr(geofix, "stacker", None)
@@ -370,6 +372,9 @@ def make_handler(
                     payload.pop("extras", None)
                 if code == 200 and me is not None:
                     payload = {**payload, **(extra or {})}
+                    auto = (payload.get("extras") or {}).get("autofix")
+                    if auto and not full:  # those names are everyone's files, not only this person's
+                        payload["extras"] = {**payload["extras"], "autofix": {**auto, "no_zone_files": []}}
                     if me != MAIN_ID:
                         payload.pop("extras", None)
                 sent["done"] = True

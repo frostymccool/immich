@@ -224,6 +224,12 @@ class StateStore:
             ).fetchall()
         return [(p, a) for p, a in rows]
 
+    def paths_of(self, asset_id: str) -> list[str]:
+        """Every path this Immich asset has been seen at, newest first."""
+        with self._lock:
+            rows = self._db.execute("SELECT path FROM files WHERE asset_id = ? ORDER BY updated_at DESC", (asset_id,)).fetchall()
+        return [r[0] for r in rows]
+
     def recent(self, limit: int = 20) -> list[FileRecord]:
         with self._lock:
             if self._closed:
