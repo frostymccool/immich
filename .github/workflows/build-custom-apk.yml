@@ -28,6 +28,10 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      # Immich 4's native library (rav1d) assembles x86 kernels with nasm; upstream gets it via mise.
+      - name: Install nasm
+        run: sudo apt-get update && sudo apt-get install -y nasm
+
       - name: Set up Flutter 3.47.9
         uses: subosito/flutter-action@v2
         with:
