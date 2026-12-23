@@ -1,5 +1,7 @@
 import hashlib
 
+import pytest
+
 from bridge.immich import ImmichClient, sha1_hex
 from tests.stub_immich import StubImmich
 
@@ -152,3 +154,13 @@ def test_upload_reports_progress_up_to_100(tmp_path):
         client.upload(str(f), sha1_hex(str(f)), progress=lambda sent, total: seen.append((sent, total)))
         assert seen and seen[-1][0] == seen[-1][1]
         assert seen == sorted(seen)
+
+
+@pytest.mark.parametrize("major", [3, 4])
+def test_an_asset_update_works_before_and_after_the_v4_change_of_method(major):
+    with StubImmich() as stub:
+        stub.major = major
+        client = ImmichClient(stub.url, "key", "dev")
+        client.update_asset("a1", {"latitude": 1.0, "longitude": 2.0})
+        assert stub.asset_updates == [("a1", {"latitude": 1.0, "longitude": 2.0})]
+        client.close()

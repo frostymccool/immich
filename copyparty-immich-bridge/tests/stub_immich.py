@@ -31,6 +31,7 @@ class StubImmich:
             "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cfc0000003010100c9fe92ef0000000049454e44ae426082")
         self._album_seq = 0
         self.user_name = "Test User"
+        self.major = 3  # the server's major version: 4 takes PATCH where 3 takes PUT on an asset
         self.user_id = "user-1"
         self.user_email = "test@example.test"
         self.key_permissions: list[str] = ["all"]
@@ -61,6 +62,9 @@ class StubImmich:
 
             def do_GET(self):
                 stub.paths.append(self.path)
+                if self.path == "/api/server/version":
+                    self._json(200, {"major": stub.major, "minor": 0, "patch": 0})
+                    return
                 if self.path == stub.media_types_route:
                     self._json(200, {"image": [".jpg", ".png", ".heic"], "video": [".mp4"], "sidecar": [".xmp"]})
                 elif self.path == "/api/users/me" and self.headers.get("x-immich-user-token") is not None:
@@ -162,7 +166,21 @@ class StubImmich:
                 else:
                     self._json(404, {"error": "not found"})
 
+            def do_PATCH(self):
+                if stub.major >= 4 and re.fullmatch(r"/api/assets/([^/]+)", self.path):
+                    self._put()
+                    return
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self._json(404, {"message": "Cannot PATCH"})
+
             def do_PUT(self):
+                if stub.major >= 4 and re.fullmatch(r"/api/assets/([^/]+)", self.path):
+                    self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                    self._json(404, {"message": "Cannot PUT"})
+                    return
+                self._put()
+
+            def _put(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 m = re.fullmatch(r"/api/albums/([^/]+)/assets", self.path)
                 one = re.fullmatch(r"/api/assets/([^/]+)", self.path)
