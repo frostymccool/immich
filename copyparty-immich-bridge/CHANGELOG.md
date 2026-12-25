@@ -5,6 +5,12 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.14 - an ended household sign-in never loses chosen files
+
+- Upload page: when the sign-in gate in front of the bridge ends its session, uploads stop and keep the chosen files;
+  the page links to signing in in a new tab, and Resume carries on. With nothing chosen it reloads by itself.
+- A gate's refusal is no longer mistaken for an ended Immich sign-in or a network drop.
+
 ## 0.14.13 - behind a household sign-in
 
 - `home_url` (env HOME_URL): every page gets the shared home header (the proxy serves /_house/header.js).

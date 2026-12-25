@@ -59,13 +59,20 @@ function err(kind, text, detail, extra) { var e = new Error(text); e.kind = kind
 function stopErr() { return err('cancelled', 'Stopped'); }
 var NET_KINDS = { unreachable: 1, timeout: 1, server: 1, network: 1, aborted: 1, stall: 1 };
 
+// A sign-in gate in front of the bridge (a forward-auth proxy) answers for it once its session ends: browsers get a
+// redirect to another site, other clients a 401 naming the login page. Neither is the bridge's own answer.
+function gateSaysNo(r) { return r.type === 'opaqueredirect' || (r.status === 401 && !!r.headers.get('x-tinyauth-location')); }
+function gateErr() { return err('gate', 'Your home sign-in ended.'); }
+function attentionFor(p) { return p === 'gate' ? gateErr() : err(p === 'password' ? 'needs_password' : 'auth_bridge', 'Sign in again to carry on.'); }
+
 async function api(path, body) {
   var r;
   try {
-    r = await fetch(path + UQ, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify(body) });
+    r = await fetch(path + UQ, { method: 'POST', redirect: 'manual', headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify(body) });
   } catch (e) {
     throw err('network', "Can't reach the bridge. Check you are on home Wi-Fi or that the VPN is connected.", String(e && e.message || e));
   }
+  if (gateSaysNo(r)) { throw gateErr(); }
   var j = {};
   try { j = await r.json(); } catch (e) { j = {}; }
   if (!r.ok) { throw fromAnswer(r.status, j); }
@@ -79,7 +86,8 @@ function fromAnswer(status, j) {
 
 async function probe() {
   try {
-    var r = await fetch('/api/upload/me' + UQ, { headers: H, cache: 'no-store' });
+    var r = await fetch('/api/upload/me' + UQ, { headers: H, cache: 'no-store', redirect: 'manual' });
+    if (gateSaysNo(r)) { return 'gate'; }
     if (r.status === 401) {
       var j = {}; try { j = await r.json(); } catch (e) { /* none */ }
       return j.kind === 'needs_password' ? 'password' : 'signin';
@@ -106,13 +114,13 @@ async function waitForNetwork(why) {
       for (var q = 0; q < QUICK_CHECKS; q++) {
         var p1 = await probe();
         if (p1 === 'ok') { post({ t: 'run', st: 'running' }); return; }
-        if (p1 !== 'down') { throw err(p1 === 'password' ? 'needs_password' : 'auth_bridge', 'Sign in again to carry on.'); }
+        if (p1 !== 'down') { throw attentionFor(p1); }
         await sleep(QUICK_GAP);
       }
     }
     var p = await probe();
     if (p === 'ok') { post({ t: 'run', st: 'running' }); return; }
-    if (p !== 'down') { throw err(p === 'password' ? 'needs_password' : 'auth_bridge', 'Sign in again to carry on.'); }
+    if (p !== 'down') { throw attentionFor(p); }
     if (Date.now() - start > WAIT_GIVE_UP) {
       throw err('attention', 'No connection to the bridge for 30 minutes. Check Wi-Fi or the VPN, then press Resume.');
     }
@@ -132,6 +140,7 @@ function sendChunk(job, wark, cid, start, end, onLoaded) {
     x.upload.onprogress = function (e) { onLoaded(e.loaded); };
     x.onload = function () {
       job.xhrs.delete(x);
+      if (x.status === 401 && x.getResponseHeader('x-tinyauth-location')) { reject(gateErr()); return; }
       var j = {}; try { j = JSON.parse(x.responseText || '{}'); } catch (e) { j = {}; }
       if (x.status === 200) { onLoaded(end - start); resolve(); } else { reject(fromAnswer(x.status, j)); }
     };
@@ -253,7 +262,7 @@ async function run() {
       } catch (e) {
         if (e.kind === 'cancelled' && !job.skip) { job.st = 'pending'; continue; }
         if (job.skip || e.kind === 'skipped') { job.st = 'skipped'; post({ t: 'file', key: job.key, st: 'skipped' }); continue; }
-        if (e.kind === 'needs_password' || e.kind === 'auth_bridge') {
+        if (e.kind === 'needs_password' || e.kind === 'auth_bridge' || e.kind === 'gate') {
           job.st = 'pending'; paused = true;
           post({ t: 'file', key: job.key, st: 'pending' });
           post({ t: 'run', st: 'attention', why: e.kind, text: e.message, detail: e.detail });

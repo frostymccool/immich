@@ -67,15 +67,37 @@
   function headers() { return bridgeToken ? { 'X-Bridge-Token': bridgeToken } : { 'X-Immich-Token': immichToken }; }
   function uq() { return adminUser ? '?user=' + encodeURIComponent(adminUser) : ''; }
   function call(method, path, body) {
-    var opt = { method: method, headers: headers() };
+    var opt = { method: method, headers: headers(), redirect: 'manual' };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(adminUser ? Object.assign({ user: adminUser }, body) : body); }
     var sep = path.indexOf('?') >= 0 ? '&' : '?';
     return fetch(path + (adminUser && method === 'GET' ? sep + 'user=' + encodeURIComponent(adminUser) : ''), opt).then(function (r) {
+      // a sign-in gate in front of the bridge answered instead of the bridge: its session has ended
+      if (r.type === 'opaqueredirect' || (r.status === 401 && r.headers.get('x-tinyauth-location'))) {
+        gateEnded();
+        var g = new Error('Your home sign-in ended.'); g.kind = 'gate'; throw g;
+      }
+      if (gateBanner && !gatePaused) { gateBanner = false; banner('', ''); }
       return r.json().catch(function () { return {}; }).then(function (j) {
         if (!r.ok) { var e = new Error(j.error || ('HTTP ' + r.status)); e.status = r.status; e.kind = j.kind; e.body = j; throw e; }
         return j;
       });
     });
+  }
+
+  // The page can sign in again just by reloading, but a reload forgets the chosen files (browsers don't let a page
+  // reopen them), so it reloads by itself only when nothing is chosen. Otherwise: sign in in a second tab, then Resume.
+  var gateBanner = false, gatePaused = false;
+  function gateEnded() {
+    if (!picked.length && !Object.keys(rows).length && !shared) {
+      var last = 0, now = Date.now();
+      try { last = +sessionStorage.getItem('gateReload') || 0; sessionStorage.setItem('gateReload', String(now)); } catch (e) { last = now; }
+      if (now - last > 30000) { location.reload(); return; }
+    }
+    gateBanner = true;
+    banner('bad', 'Your home sign-in ended. Keep this page open so your chosen files are not lost. ');
+    var a = el('a', { href: location.pathname, target: '_blank', rel: 'noopener' }, 'Sign in in a new tab');
+    $('runBanner').appendChild(a);
+    $('runBanner').appendChild(document.createTextNode(gatePaused ? ', then come back and press Resume.' : ', then come back and try again.'));
   }
 
   // ---- IndexedDB: the queue on this device (a convenience; the receipts on the bridge are the record) --------------
@@ -125,6 +147,7 @@
       if (j.no_volume) { banner('bad', 'The bridge can\'t tell which copyparty folder is yours, so nothing can be uploaded yet. Ask whoever runs the bridge.'); }
       startWorker(); checkResume(); deliverShare();
     }).catch(function (e) {
+      if (e.kind === 'gate') { return; }   // gateEnded() has said so
       if (e.status === 401 && !adminUser) { LS.del('immichUploadToken'); immichToken = ''; show('signin', true); show('app', false); }
       else if (e.status === 404 && e.kind === undefined) { show('signin', true); $('signinErr').textContent = 'This Immich account is not set up as a person on the bridge.'; show('signinErr', true); }
       else { banner('bad', e.message); }
@@ -204,13 +227,14 @@
         banner('warn', 'Waiting for the network: ' + (m.why || '') + ' Next check ' + new Date(m.next).toLocaleTimeString() + '. If the bridge is on your home network, check Wi-Fi or the VPN.');
       } else if (m.st === 'attention') {
         if (m.why === 'needs_password') { banner('bad', 'copyparty refused your login. Enter your copyparty password again; nothing more is sent until then.'); askPassword(); }
+        else if (m.why === 'gate') { gatePaused = true; gateEnded(); }
         else if (m.why === 'auth_bridge') { banner('bad', 'Your sign-in ended. Sign in again, then press Resume.'); LS.del('immichUploadToken'); show('signin', true); }
         else { banner('bad', 'Needs attention: ' + m.text); }
         setRun('paused');
       } else if (m.st === 'paused') { banner('warn', 'Paused by you.'); setRun('paused'); }
       else if (m.st === 'stopped') { banner('', ''); setRun('stopped'); }
       else if (m.st === 'done') { banner('', ''); setRun('done'); }
-      else { banner('', ''); setRun('running'); }
+      else { gateBanner = gatePaused = false; banner('', ''); setRun('running'); }
       return;
     }
     var row = rows[m.key];

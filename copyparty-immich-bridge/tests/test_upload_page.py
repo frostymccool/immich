@@ -419,3 +419,61 @@ def test_a_share_before_the_app_was_opened_says_share_again(browser, real_site):
     pg.click("#cpForm button[type=submit]")
     pg.wait_for_function("document.getElementById('runBanner').textContent.indexOf('Nothing arrived from the share') === 0")
     ctx.close()
+
+
+# ---- a sign-in gate (forward-auth proxy) in front of the bridge whose session ends -----------------------------------
+
+
+def gate(page, state, how):
+    """While state["out"]: every bridge API call is answered by the gate, as a redirect to another site or a 401."""
+
+    def answer(route):
+        if not state["out"]:
+            route.continue_()
+            return
+        state["n"] += 1
+        if how == "redirect":
+            route.fulfill(status=302, headers={"Location": "https://gate.example.test/login"})
+        else:
+            route.fulfill(status=401, headers={"x-tinyauth-location": "https://gate.example.test/login"})
+
+    page.context.route(re.compile(r".*/api/.*"), answer)
+
+
+@pytest.mark.parametrize("how", ["redirect", "401"])
+def test_a_gate_session_ending_mid_upload_keeps_the_files_and_resumes(page, site, tmp_path, how):
+    state = {"out": False, "n": 0}
+    gate(page, state, how)
+    data = video_bytes(3 * MiB)
+    f = tmp_path / "GX010003.MP4"
+    f.write_bytes(data)
+    sign_in(page, site)
+    page.wait_for_selector("#app:not(.hidden)")
+    page.set_input_files("#fileIn", [str(f)])
+    page.wait_for_selector("#groups select")
+    page.evaluate("window.stillHere = 1")
+    state["out"] = True
+    page.click("#go")
+    page.wait_for_function("document.getElementById('runBanner').textContent.indexOf('press Resume') > 0", timeout=30000)
+    assert page.evaluate("window.stillHere") == 1  # no reload: the chosen file would be lost
+    assert page.get_attribute("#runBanner a", "target") == "_blank"
+    assert page.evaluate("localStorage.getItem('immichUploadToken')")  # the gate's 401 is not the bridge's
+    state["out"] = False
+    page.click("#resume")
+    wait_done(page, 1)
+    assert (site.cp.a / os.listdir(site.cp.a)[0] / f.name).read_bytes() == data
+    assert not page.is_visible("#runBanner") and not page.errors
+
+
+def test_a_gate_session_ending_with_nothing_chosen_reloads_once(page, site):
+    state = {"out": False, "n": 0}
+    gate(page, state, "redirect")
+    sign_in(page, site)
+    page.wait_for_selector("#app:not(.hidden)")
+    loads = []
+    page.on("load", lambda p: loads.append(1))
+    state["out"] = True
+    page.reload()
+    page.wait_for_timeout(2500)
+    assert len(loads) == 2 and state["n"] == 2  # the reload above plus one of its own, never a loop
+    assert page.is_visible("#runBanner a")
