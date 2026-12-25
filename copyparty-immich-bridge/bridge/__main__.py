@@ -15,9 +15,10 @@ from bridge.config import Config, ConfigError
 from bridge.autofix import AutoFix
 from bridge.stacks import RawStacker
 from bridge.links import LinkImports, Person
-from bridge.mqtt import MqttPublisher
+from bridge.mqtt import MqttPublisher, listen as mqtt_listen
 from bridge import envelope
 from bridge.pressure import PRESSURE
+from bridge.house_users import HouseUsers
 from bridge.geofix import GeoFix, clip_embedder
 from bridge.immich import DEFAULT_EXTENSIONS, ImmichClient, ImmichError
 from bridge.logbuffer import RingLogHandler
@@ -108,6 +109,9 @@ def main() -> int:
     holder.append(manager)
     manager.wake = wake_sweep.set
     log.info("folder-per-person: %s", {"off": "switched off", "": "automatic (on as soon as a firstname-<immich id> folder appears in the mounted data folder)"}.get(cfg.people_root, cfg.people_root + " (set)"))
+    house = HouseUsers(os.path.join(data_dir, "house.json"), os.path.join(data_dir, "house.token"),
+                       lambda: cfg.house_api_url, lambda: cfg.house_group, manager.emails)
+    manager.house = house
     worker = manager.start_main(state, client).worker
     manager.start_all()
     threading.Thread(target=manager.check_identities, name="immich-checks", daemon=True).start()
@@ -125,6 +129,9 @@ def main() -> int:
             wake_sweep.clear()
 
     threading.Thread(target=sweep_loop, name="sweep", daemon=True).start()
+    threading.Thread(target=house.run, args=(stop_event,), name="house", daemon=True).start()
+    threading.Thread(target=mqtt_listen, name="house-notices", daemon=True,
+                     args=(lambda: cfg.mqtt_url, lambda: cfg.house_event_topic if house.active() else "", house.wake.set, stop_event)).start()
 
     if cfg.paused:
         log.warning("imports are PAUSED (saved setting) - press Resume on the web page to continue")

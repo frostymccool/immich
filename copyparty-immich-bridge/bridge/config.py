@@ -110,6 +110,9 @@ class Config:
     mqtt_owner: str = ""
     public_url: str = ""
     home_url: str = ""  # a household home page: puts the shared header on the pages (behind a sign-in proxy)
+    house_api_url: str = ""  # follow the household's accounts (bridge/house_users.py); the token is in <state>/house.token
+    house_group: str = "home_sites"
+    house_event_topic: str = ""  # MQTT topic of its change notices (a hint only)
     pages_via_proxy: bool = False  # pages opened on the plain port go to public_url (https) instead
 
     # Explicit extension allow-list; empty = ask Immich /server/media-types.

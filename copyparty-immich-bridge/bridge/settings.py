@@ -46,6 +46,9 @@ EDITABLE = (
     "public_url",
     "home_url",
     "pages_via_proxy",
+    "house_api_url",
+    "house_group",
+    "house_event_topic",
     "people_root",
     "paused",
     "include_extensions",
@@ -196,7 +199,7 @@ def validate(cfg: Config, changes: dict[str, Any], browse_roots: list[str]) -> d
             exts.discard("")
             out["include_extensions"] = exts
 
-    for key, schemes in (("mqtt_url", ("mqtt://",)), ("public_url", ("http://", "https://")), ("home_url", ("https://",))):
+    for key, schemes in (("mqtt_url", ("mqtt://",)), ("public_url", ("http://", "https://")), ("home_url", ("https://",)), ("house_api_url", ("https://",))):
         if key in changes:
             raw = str(changes[key] or "").strip().rstrip("/")
             if raw and not raw.startswith(schemes):
@@ -226,6 +229,14 @@ def validate(cfg: Config, changes: dict[str, Any], browse_roots: list[str]) -> d
             problems.append("mqtt_owner must be a short plain name (up to 80 characters)")
         else:
             out["mqtt_owner"] = raw
+
+    for key in ("house_group", "house_event_topic"):
+        if key in changes:
+            raw = str(changes[key] or "").strip()
+            if len(raw) > 120 or any(c in raw for c in "#+\n "):
+                problems.append(f"{key} must be one plain name, without spaces or wildcards")
+            else:
+                out[key] = raw
 
     if "log_level" in changes:
         level = str(changes["log_level"]).strip().upper()

@@ -5,6 +5,14 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.15 - follows the household's accounts
+
+- With `house_api_url` set and a read-only token in `<state folder>/house.token`: the People tab shows new house users
+  as waiting for setup; a removed or disabled one is switched off (imports paused, no sign-in or uploads), nothing is
+  deleted. Looked up at start, every 15 minutes and on an MQTT notice (`house_event_topic`); if unreachable, nothing
+  changes. Settings `house_group`, `house_event_topic`.
+- The netdocs register message is sent again when it changes, not only on connect.
+
 ## 0.14.14 - an ended household sign-in never loses chosen files
 
 - Upload page: when the sign-in gate in front of the bridge ends its session, uploads stop and keep the chosen files;

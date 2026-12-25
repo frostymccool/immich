@@ -53,6 +53,71 @@ def publish_packet(topic: str, payload: str, retain: bool) -> bytes:
     return bytes([0x30 | (0x01 if retain else 0)]) + _remaining(len(body)) + body
 
 
+def subscribe_packet(topic: str) -> bytes:
+    body = struct.pack("!H", 1) + _str(topic) + b"\x00"  # packet id 1, QoS 0
+    return bytes([0x82]) + _remaining(len(body)) + body
+
+
+def listen(url: Callable[[], str], topic: Callable[[], str], notice: Callable[[], None], stop: threading.Event) -> None:
+    """Calls notice() for every message on `topic`, and once after each (re)connect. The payload is not read: a notice
+    only says that something changed. Runs until `stop`; "" for url or topic waits."""
+    wait = 5
+    while not stop.is_set():
+        where, what = url(), topic()
+        if not where or not what:
+            stop.wait(10)
+            continue
+        u = urlparse(where)
+        try:
+            sock = socket.create_connection((u.hostname, u.port or 1883), timeout=10)
+            try:
+                sock.sendall(connect_packet(f"immich-bridge-sub-{socket.gethostname()}"[:23], "", "", u.username or "", u.password or ""))
+                ack = sock.recv(4)
+                if len(ack) < 4 or ack[0] != 0x20 or ack[3] != 0:
+                    raise OSError(f"broker refused the connection (CONNACK {ack.hex()})")
+                sock.sendall(subscribe_packet(what))
+                notice()
+                sock.settimeout(1)
+                buf, last_ping, wait = b"", time.time(), 5
+                while not stop.is_set() and url() == where and topic() == what:
+                    if time.time() - last_ping >= KEEPALIVE / 2:
+                        sock.sendall(b"\xc0\x00")  # PINGREQ
+                        last_ping = time.time()
+                    try:
+                        data = sock.recv(4096)
+                    except socket.timeout:
+                        continue
+                    if not data:
+                        raise OSError("connection closed by the broker")
+                    buf += data
+                    while True:
+                        packet, buf = _take_packet(buf)
+                        if packet is None:
+                            break
+                        if packet[0] >> 4 == 3:  # PUBLISH
+                            notice()
+            finally:
+                sock.close()
+        except Exception as ex:  # noqa: BLE001 - reconnect; the periodic comparison covers the gap
+            log.warning("MQTT notices: %s (retry in %d s)", str(ex)[:200], wait)
+            stop.wait(wait)
+            wait = min(wait * 2, 300)
+
+
+def _take_packet(buf: bytes) -> tuple[bytes | None, bytes]:
+    """(first whole MQTT packet or None, the rest)."""
+    size, shift = 0, 0
+    for i in range(1, min(len(buf), 5)):
+        size |= (buf[i] & 0x7F) << shift
+        shift += 7
+        if not buf[i] & 0x80:
+            end = i + 1 + size
+            return (buf[:end], buf[end:]) if len(buf) >= end else (None, buf)
+    if len(buf) >= 5 or size > 1 << 20:
+        raise OSError("bad packet from the broker")
+    return None, buf
+
+
 class MqttPublisher:
     def __init__(self, url: Callable[[], str], snapshot: Callable[[], dict], every_s: int = 60,
                  register: Callable[[], str | None] | None = None, prefix: Callable[[], str] = lambda: PREFIX,
@@ -109,13 +174,17 @@ class MqttPublisher:
                 raise OSError(f"broker refused the connection (CONNACK {ack.hex()})")
             self.connected, self.last_error = True, ""
             log.info("MQTT connected to %s:%s, publishing under %s", u.hostname, u.port or 1883, prefix)
-            reg = self._register() if self._register else None
+            reg = sent_reg = self._register() if self._register else None
             if reg:  # a network device index can list the bridge from this retained message
                 sock.sendall(publish_packet("netdocs/immich-bridge/register", reg, True))
             last_state = last_ping = 0.0
             while not self._stop.is_set() and self._url() == url and self._prefix() == prefix:
                 now = time.time()
                 if now - last_state >= self._every:
+                    reg = self._register() if self._register else None
+                    if reg and reg != sent_reg:
+                        sock.sendall(publish_packet("netdocs/immich-bridge/register", reg, True))
+                        sent_reg = reg
                     for t, p, r in self._state_messages():
                         sock.sendall(publish_packet(prefix + t, p, r))
                     last_state = now

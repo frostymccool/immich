@@ -22,6 +22,7 @@ class UserView:
         # main account in folder-per-person mode: its folders come from the people root (set by the manager)
         self.main_dirs = None
         self.people_enabled = None
+        self.house_off = None  # () -> True while this person's house account is switched off
 
     def _user(self) -> User | None:
         return None if self.uid == MAIN_ID else self._store.get(self.uid)
@@ -31,7 +32,7 @@ class UserView:
 
     @property
     def paused(self) -> bool:
-        if self._cfg.paused or self.blocked:
+        if self._cfg.paused or self.blocked or (self.house_off and self.house_off()):
             return True
         user = self._user()
         return bool(self._store.main.get("paused")) if self.uid == MAIN_ID else bool(user and user.paused)

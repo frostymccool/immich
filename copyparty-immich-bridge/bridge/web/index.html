@@ -1410,12 +1410,22 @@
         '. Fix: open the person these belong to, press Edit, and add the folder the files are in (or move the files into that person’s folder).');
       u.style.color = 'var(--warn)'; u.style.borderColor = 'var(--warn)'; al.appendChild(u);
     }
+    var house = people.house || { on: false };
+    if (house.on) {
+      if (house.waiting.length) {
+        var w = el('div', { 'class': 'errs' }, 'Waiting for setup: ' + house.waiting.map(function (p) { return p.name + (p.email ? ' (' + p.email + ')' : ''); }).join(', ') +
+          '. They have a house account but no Immich API key or folder here yet: add them below.');
+        w.style.color = 'var(--warn)'; w.style.borderColor = 'var(--warn)'; w.style.overflowWrap = 'anywhere'; al.appendChild(w);
+      }
+      if (house.error) { al.appendChild(el('div', { 'class': 'errs', style: 'overflow-wrap:anywhere' }, 'House accounts could not be checked (nothing was changed): ' + house.error)); }
+    }
     var list = $('peopleList'); list.textContent = '';
     people.users.forEach(function (u) {
       var box = el('div', { 'class': 'person' });
       var h = el('h3'); h.appendChild(el('span', {}, u.name));
       if (u.is_main) { h.appendChild(badge('', 'main account')); }
-      if (u.blocked) { h.appendChild(badge('bad', 'held: ' + u.blocked)); }
+      if (u.house_off) { h.appendChild(badge('bad', 'house account switched off: imports paused')); }
+      else if (u.blocked) { h.appendChild(badge('bad', 'held: ' + u.blocked)); }
       else if (u.paused) { h.appendChild(badge('warn', 'paused')); }
       else { h.appendChild(badge('ok', 'importing')); }
       if (u.running && u.identity_ok === false) { h.appendChild(badge('bad', 'Immich unreachable or key rejected')); }

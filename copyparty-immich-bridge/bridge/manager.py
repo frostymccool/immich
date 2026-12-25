@@ -62,6 +62,7 @@ class UserManager:
         # Folder-per-person mode (cfg.people_root): which folder is whose, proven by the Immich id in its name
         self.people = PeopleLayout(lambda: cfg.people_root, self._main_id, lambda: cfg.watch_dirs, lambda: cfg.browse_roots)
         self.wake: Callable[[], None] | None = None  # asks the sweep to run (set by __main__)
+        self.house = None  # HouseUsers (set by __main__): the household's accounts
         self._rt: dict[str, Runtime] = {}
         self._seq = 0
         # Guards the runtime table and routing decisions ONLY. Never held across a network call or a thread join.
@@ -92,6 +93,7 @@ class UserManager:
         view = UserView(self.cfg, MAIN_ID, self.users)
         view.main_dirs = self.people.main_dirs
         view.people_enabled = lambda: self.people.enabled
+        view.house_off = lambda: self.house_off(MAIN_ID)
         worker = ImportWorker(view, state, client, self._allowed, router=self.router, user_id=MAIN_ID)
         rt = Runtime(MAIN_ID, worker, state, client, view)
         with self._lock:
@@ -116,6 +118,7 @@ class UserManager:
         view = UserView(self.cfg, user.id, self.users)
         # held until Immich has said which account this key is (so two people can never share one by accident)
         view.blocked = CHECKING
+        view.house_off = lambda: self.house_off(user.id)
         worker = ImportWorker(view, state, client, self._allowed, router=self.router, user_id=user.id)
         rt = Runtime(user.id, worker, state, client, view)
         with self._lock:
@@ -164,6 +167,8 @@ class UserManager:
             self._identify(rt)
         self._flag_duplicates()
         self.people.invalidate()
+        if self.house:
+            self.house.wake.set()  # house accounts are matched by these accounts' emails the first time
         if self.wake:
             self.wake()  # main's folder is only known now: look at it right away
 
@@ -200,6 +205,22 @@ class UserManager:
             else:
                 seen[who] = rt.uid
                 rt.view.blocked = None
+
+    # -- house accounts ----------------------------------------------------------------
+
+    def house_person(self, email: str) -> str | None:
+        """The bridge user (may be "main") for a signed-in house email, if that house account is allowed; else None."""
+        return self.house.person(email) if self.house else None
+
+    def house_off(self, uid: str) -> bool:
+        return bool(self.house and self.house.off(uid))
+
+    def emails(self) -> dict[str, str]:
+        """{bridge user id: Immich email} for everyone set up ("" while Immich has not said)."""
+        out = {MAIN_ID: ""} | {u.id: "" for u in self.users.users()}
+        for rt in self.runtimes():
+            out[rt.uid] = (rt.worker.immich_user or {}).get("email") or ""
+        return out
 
     # -- routing ---------------------------------------------------------------------------
 
@@ -286,6 +307,7 @@ class UserManager:
             "queue": rt.worker.queue_size if rt else 0,
             "counts": rt.state.counts() if rt else {},
             "last_error": rt.state.last_failure() if rt else None,
+            "house_off": self.house_off(uid),
             "album_permission": rt.worker.album_permission if rt else None,
             "account_change": rt.worker.account_change if rt else None,
         }
@@ -294,6 +316,7 @@ class UserManager:
         people = [self.describe(MAIN_ID)] + [self.describe(u.id) for u in self.users.users()]
         return {
             "users": people,
+            "house": self.house.describe() if self.house else {"on": False},
             "people_root": self.people.root(),
             "people_mode": self.people.mode(),
             "people_folders": self.people_folders(),
@@ -455,6 +478,8 @@ class UserManager:
                 self.users.remove(user.id, ignore_folders=False)
                 self._rt.pop(user.id, None)
                 raise
+        if self.house:
+            self.house.wake.set()
         log.info("added user %s (Immich account %s <%s>), paused until reviewed", user.id, info["who"]["name"], info["who"]["email"])
         return self.describe(user.id)
 
@@ -560,6 +585,8 @@ class UserManager:
             # Their login claims are KEPT on purpose: a claimed file in the shared area stays held (owner() returns
             # nobody for a claim whose person is gone) instead of falling into the main account.
         self._stop_runtime(uid)  # joins: outside the lock
+        if self.house:
+            self.house.forget_link(uid)
         directory = os.path.join(self._users_dir(), uid)
         if is_within_dirs(os.path.realpath(directory), [os.path.realpath(self._users_dir())]) and os.path.isdir(directory):
             shutil.rmtree(directory, ignore_errors=True)

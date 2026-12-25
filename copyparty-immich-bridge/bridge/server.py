@@ -418,6 +418,9 @@ def make_handler(
             if uid is None:
                 self._send_json(404, {"error": "not a bridge user"})
                 return None
+            if manager is not None and manager.house_off(uid):
+                self._send_json(403, {"error": "this account is switched off at the house sign-in"})
+                return None
             return uid, who
 
         def _link_caller(self, query: dict | None = None, body: dict | None = None) -> str | None:
