@@ -5,6 +5,11 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.16 - names only your network knows
+
+- Installer option `BRIDGE_HOSTS="name=address ..."` (remembered) for a Docker host whose DNS cannot resolve, for
+  example, your sign-in server: the names are added to the bridge container only.
+
 ## 0.14.15 - follows the household's accounts
 
 - With `house_api_url` set and a read-only token in `<state folder>/house.token`: the People tab shows new house users

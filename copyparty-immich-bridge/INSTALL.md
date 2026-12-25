@@ -289,6 +289,7 @@ curl -fsSL https://raw.githubusercontent.com/frostymccool/immich/feature/copypar
 | Want | Do |
 |------|----|
 | (how options work) | every option below is an environment variable placed between the `|` and `bash`, e.g. `… install.sh \| WIDE=1 bash`. In front of `curl` it would be silently ignored |
+| The bridge cannot resolve a LAN-only name (`NameResolutionError` in the log) | `BRIDGE_HOSTS="login.example.test=192.0.2.10"` (remembered; `none` forgets). Added to the bridge container only |
 | Update to the latest | run `~/copyparty/update-bridge.sh` (saved there by the installer; it first makes sure it is itself the latest, then runs the latest installer, which reuses your key, token and folders). `--check` only says whether a newer version exists. Running the install command again does the same |
 | Uninstall | same command ending `\| bash -s -- --uninstall` |
 | Choose the app folder without being asked | prefix `APP_FOLDER=Trips/Other` (`APP_FOLDER=.` = everything); `BASE_FOLDER=Trips` overrides what `WIDE=1` watches |

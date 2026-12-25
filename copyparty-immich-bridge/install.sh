@@ -262,6 +262,22 @@ if [ -n "$COPYPARTY_BRIDGE_SECRET" ]; then
     die "COPYPARTY_BRIDGE_SECRET: the folder $secret_dir does not exist yet (create it and the file first)"
   fi
 fi
+# BRIDGE_HOSTS = "name=address ..." names only your network knows (a sign-in server, say) when this host's DNS cannot
+# resolve them. They are added to the bridge container alone; the host's DNS is not touched. Remembered;
+# BRIDGE_HOSTS=none forgets them.
+if [ -z "${BRIDGE_HOSTS:-}" ] && [ -f "$OVERRIDE" ] && grep -qF "$MARKER" "$OVERRIDE"; then
+  BRIDGE_HOSTS="$(sed -n 's/^# BRIDGE_HOSTS: //p' "$OVERRIDE" | head -n1)"
+fi
+[ "${BRIDGE_HOSTS:-}" != "none" ] || BRIDGE_HOSTS=""
+HOSTS_LINES=""
+case "${BRIDGE_HOSTS:-}" in *[[:cntrl:]]*) die "BRIDGE_HOSTS contains control characters" ;; esac
+read -r -a host_pairs <<< "${BRIDGE_HOSTS:-}"
+for pair in ${host_pairs[@]+"${host_pairs[@]}"}; do
+  [[ "$pair" =~ ^[A-Za-z0-9.-]+=[0-9A-Fa-f.:]+$ ]] || die "BRIDGE_HOSTS must be name=address pairs separated by spaces (got: $pair)"
+  HOSTS_LINES="$HOSTS_LINES
+      - \"${pair%%=*}:${pair#*=}\""
+done
+[ -z "$HOSTS_LINES" ] || HOSTS_LINES="    extra_hosts:$HOSTS_LINES"
 UPLOAD_LINES=""
 if [ "$UPLOADS" = "1" ]; then
   UPLOAD_LINES="      COPYPARTY_URL: http://$CONTAINER:$COPYPARTY_PORT"
@@ -414,6 +430,7 @@ write_override() {
     echo "$MARKER (delete this file to undo; re-run the installer to update)"
     [ -z "$EXTRA_COPYPARTY" ] || echo "# EXTRA_COPYPARTY: $EXTRA_COPYPARTY"
     [ -z "$COPYPARTY_BRIDGE_SECRET" ] || echo "# COPYPARTY_BRIDGE_SECRET: $COPYPARTY_BRIDGE_SECRET"
+    [ -z "${BRIDGE_HOSTS:-}" ] || echo "# BRIDGE_HOSTS: $BRIDGE_HOSTS"
     echo "services:"
     if [ "$1" = "1" ]; then
       cat <<EOF
@@ -434,7 +451,8 @@ EOF
     restart: unless-stopped
     ports:
       - "$BRIDGE_PORT:8099"
-    env_file:
+${HOSTS_LINES:+$HOSTS_LINES
+}    env_file:
       - ./immich-bridge.env
     environment:
       IMMICH_URL: $IMMICH_URL

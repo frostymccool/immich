@@ -445,6 +445,20 @@ def test_bridge_secret_mounts_its_folder_read_only_and_is_remembered(box, tmp_pa
     assert off.returncode == 0 and "copyparty-bridge" not in box.override.read_text()
 
 
+def test_bridge_hosts_are_added_to_the_bridge_only_and_remembered(box):
+    r = box.run(env={"APP_FOLDER": "Work", "BRIDGE_HOSTS": "login.example.test=192.0.2.10 other.example.test=2001:db8::1"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    text = box.override.read_text()
+    assert '    extra_hosts:\n      - "login.example.test:192.0.2.10"\n      - "other.example.test:2001:db8::1"\n' in text
+    assert text.index("extra_hosts:") > text.index("  immich-bridge:") and text.count("extra_hosts:") == 1
+    again = box.run()  # update-bridge.sh: no variables
+    assert again.returncode == 0 and box.override.read_text() == text
+    off = box.run(env={"BRIDGE_HOSTS": "none"})
+    assert off.returncode == 0 and "extra_hosts" not in box.override.read_text()
+    bad = box.run(env={"BRIDGE_HOSTS": 'a.test=192.0.2.1" x: "y'})
+    assert bad.returncode != 0 and "name=address" in (bad.stdout + bad.stderr)
+
+
 def test_bridge_secret_must_be_a_plain_absolute_path(box):
     r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "COPYPARTY_BRIDGE_SECRET": "rel/path"})
     assert r.returncode != 0 and "absolute file path" in (r.stdout + r.stderr)
