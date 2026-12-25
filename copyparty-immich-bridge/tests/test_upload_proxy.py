@@ -148,9 +148,12 @@ def test_store_is_private_and_never_returns_the_password(tmp_path):
 # ---------------------------------------------------------------- real copyparty -------------------------------------
 
 
-def _start_copyparty(tmp_path, extra_accounts=(), extra_perms=""):
+KEY = "x-test-key-0123456789abcdef"
+
+
+def _start_copyparty(tmp_path, a_perms="rwmd", idp=False):
     """A real copyparty like the live one: --usernames, one rwmd volume per person, bans per X-Forwarded-For.
-    extra_perms (e.g. ':rw,bridge') is added to both person volumes."""
+    idp: also believes X-Bridge-User on requests that carry the KEY header."""
     if not HAVE_COPYPARTY:
         pytest.skip("copyparty is not installed")
     root = tmp_path / "srv"
@@ -158,11 +161,12 @@ def _start_copyparty(tmp_path, extra_accounts=(), extra_perms=""):
     (root / "b").mkdir()
     port = free_port()
     accounts = ["-a", "alice:apw", "-a", "bob:bpw"]
-    for acc in extra_accounts:
-        accounts += ["-a", acc]
+    if idp:
+        accounts += ["--idp-h-usr", "X-Bridge-User", "--idp-h-key", KEY,
+                     "--chpw", "--chpw-db", str(tmp_path / "chpw.json"), "--auth-ord", "pw,idp,ipu"]
     proc = subprocess.Popen([sys.executable, "-m", "copyparty", "-i", "127.0.0.1", "-p", str(port), "--usernames",
-                             *accounts, "-v", f"{root / 'a'}:alice:rwmd,alice{extra_perms}",
-                             "-v", f"{root / 'b'}:bob:rwmd,bob{extra_perms}", "--xff-src", "127.0.0.0/8", "--rproxy", "1",
+                             *accounts, "-v", f"{root / 'a'}:alice:{a_perms},alice",
+                             "-v", f"{root / 'b'}:bob:rwmd,bob", "--xff-src", "127.0.0.0/8", "--rproxy", "1",
                              "--hist", str(tmp_path / "hist"), "-q", "--no-crt"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     url = f"http://127.0.0.1:{port}"
@@ -435,13 +439,14 @@ def site(proxy, cp):
     yield from _site(proxy, cp)
 
 
-def _site(proxy, cp):
+def _site(proxy, cp, house=False):
     """The bridge's upload routes behind a real HTTP server, the way server.py dispatches to them."""
     immich = FakeImmich()
     people = {"alice": {"name": "Alice", "cp_logins": ["alice"], "iid": "user-a"},
               "bob": {"name": "Bob", "cp_logins": ["bob"], "iid": "user-b"}}
-    routes = UploadRoutes(proxy, lambda: immich.url, lambda: True, parse_trusted("127.0.0.2"),
-                          lambda uid: people.get(uid))
+    house_people = {"alice@example.test": "alice", "bob@example.test": "bob"}  # allowed house accounts only
+    routes = UploadRoutes(proxy, lambda: immich.url, lambda: True, parse_trusted("127.0.0.1" if house else "127.0.0.2"),
+                          lambda uid: people.get(uid), house_signin=lambda: house, house_person=house_people.get)
     from bridge.server import TokenCheck
 
     tokens = TokenCheck(lambda: immich.url)
@@ -744,7 +749,7 @@ def test_mqtt_counts_and_events(proxy, cp):
     s = proxy.summary()
     assert s["people_uploading"] == 1 and s["chunks"] == 2 and s["bytes"] == len(data) and s["bytes_per_s"] > 0
     assert set(s) == {"people_uploading", "bytes_per_s", "files_confirmed", "chunks", "bytes", "failures", "needs_password",
-                      "service_login", "service_refused"}
+                      "identity_login", "identity_refused"}
     proxy.store.save_login("alice", "alice", "changed", "/alice")
     with pytest.raises(UploadError):
         hs(proxy, data)
@@ -806,7 +811,7 @@ def test_a_capture_partly_uploaded_before_is_planned_into_the_same_folder(site):
     assert [g["folder"] for g in ans["groups"]] == ["Engagement shoot"] and ans["groups"][0]["earlier"] is True
 
 
-# ------------------------------------------- the bridge's own copyparty account (kiai C-70) ---------------------------
+# ------------------------------------------- naming the person to copyparty (kiai C-70) ---------------------------
 
 
 def test_a_persons_volume_comes_from_their_folder_named_with_their_immich_id():
@@ -818,27 +823,30 @@ def test_a_persons_volume_comes_from_their_folder_named_with_their_immich_id():
     assert up.person_volume(["/w/family-oldphotos-abcd"], "abcd") == "/family-oldphotos"
 
 
-def test_the_service_password_file_is_reread_when_it_changes_and_a_refusal_clears_then(tmp_path):
+def test_the_identity_key_file_is_reread_when_it_changes_and_a_refusal_clears_then(tmp_path):
     f = tmp_path / "secret"
-    f.write_text("one\n")
-    s = up.ServiceLogin(str(f))
-    assert s.password() == "one" and s.user == "bridge"
+    one, two = "x-key-one-0123456789", "x-key-two-0123456789"
+    f.write_text(one + "\n")
+    s = up.CopypartyIdentity(str(f))
+    assert s.key() == one
     s.refuse("HTTP 401 at handshake")
-    assert s.password() == "one" and s.refused  # same file: still refused
+    assert s.key() == one and s.refused  # same file: still refused
     time.sleep(0.01)
     new = tmp_path / "secret.new"
-    new.write_text("two\n")
+    new.write_text(two + "\n")
     os.replace(new, f)  # replaced by rename, as a rotation would
-    assert s.password() == "two" and not s.refused
+    assert s.key() == two and not s.refused
+    for bad in ["short", "X-Bridge-User: a", "two lines-of-text-here\nx", ""]:
+        f.write_text(bad)
+        assert up.CopypartyIdentity(str(f)).key() is None
     f.unlink()
-    assert s.password() is None
-    assert up.ServiceLogin(str(tmp_path / "missing")).password() is None
+    assert s.key() is None
 
 
 @pytest.fixture
 def cps(tmp_path):
-    """copyparty with a `bridge` account that may write (rw, no move/delete) to both people's volumes."""
-    proc, cp = _start_copyparty(tmp_path, extra_accounts=["bridge:svc-pw"], extra_perms=":rw,bridge")
+    """copyparty that believes the bridge about who a request is for."""
+    proc, cp = _start_copyparty(tmp_path, idp=True)
     yield cp
     proc.terminate()
     proc.wait(10)
@@ -848,14 +856,14 @@ def cps(tmp_path):
 def svc(cps, tmp_path):
     from bridge.upload_receipts import Receipts
 
-    secret = tmp_path / "secrets" / "copyparty-bridge"
+    secret = tmp_path / "secrets" / "identity-key"
     secret.parent.mkdir()
-    secret.write_text("svc-pw\n")
+    secret.write_text(KEY + "\n")
     secret.chmod(0o600)
     http = Counting()
     vols = {"alice": "/alice", "bob": "/bob"}
     p = UploadProxy(cps.url, UploadStore(str(tmp_path / "uploads.json")), session=http,
-                    receipts=Receipts(str(tmp_path / "receipts.db")), service=up.ServiceLogin(str(secret)),
+                    receipts=Receipts(str(tmp_path / "receipts.db")), identity=up.CopypartyIdentity(str(secret)),
                     volume_of=lambda uid: vols.get(uid))
     p.http_log, p.secret, p.vols = http, secret, vols
     return p
@@ -866,8 +874,8 @@ def svc_site(svc, cps):
     yield from _site(svc, cps)
 
 
-def test_with_the_bridge_account_nobody_saves_a_password_and_files_land_in_their_own_volume(svc, cps, tmp_path):
-    assert svc.service_active() and svc.summary()["service_login"] and svc.summary()["needs_password"] == 0
+def test_with_the_identity_key_nobody_saves_a_password_and_files_land_in_their_own_volume(svc, cps, tmp_path):
+    assert svc.identity_active() and svc.summary()["identity_login"] and svc.summary()["needs_password"] == 0
     with pytest.raises(UploadError) as ex:
         svc.save_login("alice", "127.0.0.9", "alice", "apw", "/alice")
     assert ex.value.kind == "not_needed" and not svc.http_log.sent
@@ -876,23 +884,20 @@ def test_with_the_bridge_account_nobody_saves_a_password_and_files_land_in_their
     send_all(svc, "alice", data, h["need"], h["wark"])
     assert hs(svc, data)["complete"]
     assert (cps.a / "Trip" / "clip.mp4").read_bytes() == data and not os.listdir(cps.b)
-    auth = {hd.get("Authorization") for _, _, hd in svc.http_log.sent}
-    import base64
-
-    assert auth == {"Basic " + base64.b64encode(b"bridge:svc-pw").decode()}
+    assert all("Authorization" not in hd and hd["X-Bridge-User"] == "alice" and hd[KEY] == "1" for _, _, hd in svc.http_log.sent)
     assert all(hd.get("X-Forwarded-For") == "127.0.0.9" for _, _, hd in svc.http_log.sent)
     stored = (tmp_path / "uploads.json").read_text() if (tmp_path / "uploads.json").exists() else ""
-    assert "svc-pw" not in stored
+    assert KEY not in stored
 
 
 def test_a_signed_in_person_cannot_read_or_write_another_persons_volume(svc_site):
-    """kiai C-70: copyparty no longer keeps people apart (one account), so the bridge must."""
+    """kiai C-70: neither the page nor its headers can choose the person."""
     site = svc_site
     (site.cp.b / "bobs-private.jpg").write_bytes(b"bob's")
     _, a = call(site, "POST", "/api/session", {"email": "alice@example.test", "password": "pw-a"})
     tok = a["token"]
     st, me = call(site, "GET", "/api/upload/me", token=tok)
-    assert st == 200 and me["service_login"] and not me["needs_password"] and me["volume"] == "/alice"
+    assert st == 200 and me["identity_login"] and not me["needs_password"] and me["volume"] == "/alice"
     st, body = call(site, "POST", "/api/upload/login", {"password": "x", "volume": "/bob"}, token=tok)
     assert st == 409 and body["kind"] == "not_needed"
     # read: nothing of bob's is visible, whatever the page asks for
@@ -923,12 +928,12 @@ def test_a_signed_in_person_cannot_read_or_write_another_persons_volume(svc_site
     assert st == 403 and body["kind"] == "no_volume" and len(site.proxy.http_log.sent) == n
 
 
-def test_a_refused_bridge_login_pauses_everyone_without_more_requests_until_the_file_changes(svc, cps):
-    svc.secret.write_text("wrong\n")
+def test_a_refused_key_pauses_everyone_without_more_requests_until_the_file_changes(svc, cps):
+    svc.secret.write_text("x-some-other-key-0123456789\n")
     data = os.urandom(5000)
     with pytest.raises(UploadError) as ex:
         hs(svc, data)
-    assert ex.value.kind == "guard" and ex.value.extra["retry_after"] > 0 and svc.summary()["service_refused"]
+    assert ex.value.kind == "guard" and ex.value.extra["retry_after"] > 0 and svc.summary()["identity_refused"]
     n = len(svc.http_log.sent)
     for uid in ("alice", "bob"):
         with pytest.raises(UploadError) as ex:
@@ -937,14 +942,14 @@ def test_a_refused_bridge_login_pauses_everyone_without_more_requests_until_the_
     assert len(svc.http_log.sent) == n  # nothing more reaches copyparty (it bans after 9)
     time.sleep(0.01)
     tmp = svc.secret.with_name("new")
-    tmp.write_text("svc-pw\n")
+    tmp.write_text(KEY + "\n")
     os.replace(tmp, svc.secret)
     h = hs(svc, data)
     send_all(svc, "alice", data, h["need"], h["wark"])
-    assert hs(svc, data)["complete"] and not svc.summary()["service_refused"]
+    assert hs(svc, data)["complete"] and not svc.summary()["identity_refused"]
 
 
-def test_an_upload_started_with_a_persons_own_login_finishes_with_the_bridge_account(cps, tmp_path):
+def test_an_upload_started_with_a_persons_own_login_finishes_when_named(cps, tmp_path):
     from bridge.upload_receipts import Receipts
 
     p = UploadProxy(cps.url, UploadStore(str(tmp_path / "uploads.json")), receipts=Receipts(str(tmp_path / "r.db")))
@@ -955,24 +960,95 @@ def test_an_upload_started_with_a_persons_own_login_finishes_with_the_bridge_acc
     send_all(p, "alice", data, h["need"][:1], h["wark"])
     assert (cps.a / "Trip" / "clip.mp4.PARTIAL").exists()
     secret = tmp_path / "s"
-    secret.write_text("svc-pw")
-    p.service, p.volume_of = up.ServiceLogin(str(secret)), (lambda uid: "/alice")
+    secret.write_text(KEY)
+    p.identity, p.volume_of = up.CopypartyIdentity(str(secret)), (lambda uid: "/alice")
     h2 = hs(p, data)
     assert h2["wark"] == h["wark"] and len(h2["need"]) == 3
     send_all(p, "alice", data, h2["need"], h2["wark"])
     assert hs(p, data)["complete"] and (cps.a / "Trip" / "clip.mp4").read_bytes() == data
 
 
-def test_a_403_where_the_bridge_may_not_write_stops_only_that_person(tmp_path):
-    proc, cp = _start_copyparty(tmp_path, extra_accounts=["bridge:svc-pw"], extra_perms=":r,bridge")  # read only
+def test_a_403_where_the_person_may_not_write_stops_only_that_person(tmp_path):
+    proc, cp = _start_copyparty(tmp_path, a_perms="r", idp=True)
     try:
         secret = tmp_path / "s"
-        secret.write_text("svc-pw")
-        p = UploadProxy(cp.url, UploadStore(str(tmp_path / "u.json")), service=up.ServiceLogin(str(secret)),
+        secret.write_text(KEY)
+        p = UploadProxy(cp.url, UploadStore(str(tmp_path / "u.json")), identity=up.CopypartyIdentity(str(secret)),
                         volume_of=lambda uid: "/" + uid)
         with pytest.raises(UploadError) as ex:
             hs(p, os.urandom(100))
-        assert ex.value.kind == "forbidden" and not p.summary()["service_refused"]
+        assert ex.value.kind == "forbidden" and not p.summary()["identity_refused"]
     finally:
         proc.terminate()
         proc.wait(10)
+
+
+# ------------------------------------------- the sign-in proxy says who the person is ---------------------------------
+
+
+@pytest.fixture
+def house_site(svc, cps):
+    yield from _site(svc, cps, house=True)
+
+
+def as_house(email, **more):
+    return {"Remote-Email": email, "X-Upload-Page": "1", **more}
+
+
+def test_house_sign_in_uploads_as_that_person_with_no_password_at_all(house_site):
+    site = house_site
+    assert call(site, "GET", "/api/upload/mode") == (200, {"signin": "house"})
+    st, me = call(site, "GET", "/api/upload/me", headers=as_house("alice@example.test"))
+    assert st == 200 and me["user"] == "alice" and me["volume"] == "/alice" and not me["needs_password"]
+    data = os.urandom(4000)
+    body = {"folder": "Trip", "name": "h.jpg", "size": len(data), "lmod": 1, "hash": ids_of(data), "user": "bob", "volume": "/bob"}
+    st, h = call(site, "POST", "/api/upload/handshake?user=bob", body, headers=as_house("alice@example.test"))
+    assert st == 200
+    st, _ = call(site, "POST", "/api/upload/chunk", data=data, headers=as_house(
+        "alice@example.test", **{"X-Up2k-Wark": h["wark"], "X-Up2k-Hash": h["need"][0], "Content-Type": "application/octet-stream"}))
+    assert st == 200
+    assert (site.cp.a / "Trip" / "h.jpg").read_bytes() == data and not os.listdir(site.cp.b)
+    # bob does not see alice's file or her receipt
+    _, ls = call(site, "GET", "/api/upload/ls?folder=Trip", headers=as_house("bob@example.test"))
+    assert ls["exists"] is False
+    st, body = call(site, "POST", "/api/session", {"email": "alice@example.test", "password": "pw-a"})
+    assert st == 409 and body["kind"] == "not_needed"
+
+
+def test_house_identity_is_refused_unless_it_is_surely_the_proxys_and_the_pages(house_site):
+    site = house_site
+    n = len(site.proxy.http_log.sent)
+    refused = [
+        ({"X-Upload-Page": "1"}, 401, "house"),  # not signed in
+        ({"Remote-Email": "alice@example.test"}, 403, "house"),  # another site's page made the browser ask
+        (as_house("stranger@example.test"), 403, "not_person"),  # signed in, but nobody here (or switched off)
+        (as_house(""), 401, "house"),
+        (as_house("alice@example.test, bob@example.test"), 403, "not_person"),
+    ]
+    for headers, want, kind in refused:
+        st, body = call(site, "GET", "/api/upload/ls?folder=", headers=headers)
+        assert (st, body["kind"]) == (want, kind), headers
+    # an identity header never adds to a made-up token
+    for token in ({"X-Bridge-Token": "made-up"}, {"X-Immich-Token": "made-up"}):
+        assert call(site, "GET", "/api/upload/me", headers=as_house("alice@example.test", **token))[0] == 401
+    site.routes.trusted = parse_trusted("198.51.100.7")  # the caller is not the proxy: a direct request to the plain port
+    st, body = call(site, "GET", "/api/upload/me", headers=as_house("alice@example.test"))
+    assert st == 401 and body["kind"] == "house"
+    site.routes.trusted = []  # no known proxy: the header is never believed
+    assert call(site, "GET", "/api/upload/mode")[1] == {"signin": "immich"}
+    assert call(site, "GET", "/api/upload/me", headers=as_house("alice@example.test"))[0] == 401
+    assert len(site.proxy.http_log.sent) == n
+
+
+def test_without_house_sign_in_the_header_means_nothing(site):
+    assert call(site, "GET", "/api/upload/mode") == (200, {"signin": "immich"})
+    site.routes.trusted = parse_trusted("127.0.0.1")
+    assert call(site, "GET", "/api/upload/me", headers=as_house("alice@example.test"))[0] == 401
+
+
+def test_a_missing_key_file_pauses_and_never_falls_back_to_a_saved_password(svc):
+    svc.store.save_login("alice", "alice", "apw", "/alice")
+    svc.secret.unlink()
+    with pytest.raises(UploadError) as ex:
+        hs(svc, b"abc")
+    assert ex.value.kind == "guard" and not svc.http_log.sent

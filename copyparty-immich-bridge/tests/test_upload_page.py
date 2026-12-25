@@ -11,7 +11,7 @@ import pytest
 
 from bridge.upload_proxy import chunk_id, up2k_chunksize
 from tests.test_upload_plan import insta360_trailer, jpeg_with_exif
-from tests.test_upload_proxy import HAVE_COPYPARTY, MiB, cp, ids_of, proxy, send_all, site  # noqa: F401 (fixtures)
+from tests.test_upload_proxy import HAVE_COPYPARTY, MiB, cp, cps, house_site, ids_of, proxy, send_all, site, svc  # noqa: F401 (fixtures)
 
 try:
     from playwright.sync_api import sync_playwright
@@ -35,7 +35,7 @@ def browser():
 
 
 @pytest.fixture
-def page(browser, site):
+def page(browser):
     ctx = browser.new_context(viewport={"width": 1000, "height": 900})
     pg = ctx.new_page()
     pg.errors = []
@@ -477,3 +477,37 @@ def test_a_gate_session_ending_with_nothing_chosen_reloads_once(page, site):
     page.wait_for_timeout(2500)
     assert len(loads) == 2 and state["n"] == 2  # the reload above plus one of its own, never a loop
     assert page.is_visible("#runBanner a")
+
+
+# ---- the sign-in proxy says who the person is ------------------------------------------------------------------------
+
+
+def through_the_proxy(page, email):
+    page.context.route(re.compile(r".*/api/.*"), lambda r: r.continue_(headers={**r.request.headers, "remote-email": email}))
+
+
+def test_house_sign_in_opens_ready_to_upload_with_no_password_form(page, house_site, tmp_path):
+    site = house_site
+    page.goto(site.base + "/healthz")
+    page.evaluate("localStorage.setItem('immichUploadToken', 'left-from-before')")
+    through_the_proxy(page, "alice@example.test")
+    files = camera_files(tmp_path)
+    page.goto(site.base + "/upload")
+    page.wait_for_selector("#app:not(.hidden)")
+    for hidden in ("#signin", "#cplogin", "#signOut"):
+        assert not page.is_visible(hidden)
+    assert page.evaluate("localStorage.getItem('immichUploadToken')") is None
+    assert "hidden" in page.get_attribute("#cpChange", "class") and page.inner_text("#who") == "Alice"
+    page.set_input_files("#fileIn", [str(f) for f in files])
+    page.wait_for_selector("#groups select")
+    page.click("#go")
+    wait_done(page, 3)
+    assert sorted(os.listdir(site.cp.a / "2026-05-02 X4")) == sorted(f.name for f in files) and not page.errors
+
+
+def test_house_account_that_is_not_set_up_is_told_so(page, house_site):
+    through_the_proxy(page, "stranger@example.test")
+    page.goto(house_site.base + "/upload")
+    page.wait_for_selector("#runBanner:not(.hidden)")
+    assert "not set up" in page.inner_text("#runBanner")
+    assert not page.is_visible("#signin") and not page.is_visible("#app")

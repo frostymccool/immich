@@ -64,7 +64,12 @@
     var d = new Date(ms), p = function (n) { return (n < 10 ? '0' : '') + n; };
     return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
   }
-  function headers() { return bridgeToken ? { 'X-Bridge-Token': bridgeToken } : { 'X-Immich-Token': immichToken }; }
+  var house = false;        // the sign-in proxy in front of the bridge says who this is; no password on this page
+  function headers() {
+    var h = { 'X-Upload-Page': '1' };
+    if (bridgeToken) { h['X-Bridge-Token'] = bridgeToken; } else if (!house && immichToken) { h['X-Immich-Token'] = immichToken; }
+    return h;
+  }
   function uq() { return adminUser ? '?user=' + encodeURIComponent(adminUser) : ''; }
   function call(method, path, body) {
     var opt = { method: method, headers: headers(), redirect: 'manual' };
@@ -132,15 +137,25 @@
     if (!window.isSecureContext || !(window.crypto && crypto.subtle)) {
       $('hereUrl').textContent = location.origin; show('insecure', true); return;
     }
-    if (adminUser && !bridgeToken) { show('signin', true); $('signinErr').textContent = 'Open this page from the bridge page (signed in with the bridge token) to upload for someone, or sign in as yourself.'; show('signinErr', true); adminUser = ''; return; }
-    if (!bridgeToken && !immichToken) { show('signin', true); return; }
-    loadMe();
+    var lostAdmin = adminUser && !bridgeToken;
+    if (lostAdmin) { adminUser = ''; }
+    if (bridgeToken) { loadMe(); return; }
+    call('GET', '/api/upload/mode').then(function (j) {
+      if (j.signin === 'house') {
+        if (immichToken) { call('DELETE', '/api/session').catch(function () { /* ended anyway */ }); }   // from before the home sign-in
+        house = true; LS.del('immichUploadToken'); immichToken = '';
+      }
+      if (lostAdmin && !house) {
+        show('signin', true); $('signinErr').textContent = 'Open this page from the bridge page (signed in with the bridge token) to upload for someone, or sign in as yourself.'; show('signinErr', true);
+      } else if (house || immichToken) { loadMe(); } else { show('signin', true); }
+    }).catch(function (e) { if (e.kind !== 'gate') { banner('bad', e.message); } });
   }
   function loadMe() {
     return call('GET', '/api/upload/me').then(function (j) {
       me = j;
       $('who').textContent = (j.name || j.user) + (adminUser ? ' (admin)' : '');
-      show('signOut', !adminUser); show('signin', false);
+      show('signOut', !adminUser && !house); show('signin', false);
+      show('cpChange', !j.identity_login);
       fillSettings(j.settings);
       if (j.needs_password) { askPassword(); return; }
       show('cplogin', false); show('app', true);
@@ -148,6 +163,7 @@
       startWorker(); checkResume(); deliverShare();
     }).catch(function (e) {
       if (e.kind === 'gate') { return; }   // gateEnded() has said so
+      if (house) { show('app', false); banner('bad', e.message); return; }
       if (e.status === 401 && !adminUser) { LS.del('immichUploadToken'); immichToken = ''; show('signin', true); show('app', false); }
       else if (e.status === 404 && e.kind === undefined) { show('signin', true); $('signinErr').textContent = 'This Immich account is not set up as a person on the bridge.'; show('signinErr', true); }
       else { banner('bad', e.message); }
@@ -228,6 +244,7 @@
       } else if (m.st === 'attention') {
         if (m.why === 'needs_password') { banner('bad', 'copyparty refused your login. Enter your copyparty password again; nothing more is sent until then.'); askPassword(); }
         else if (m.why === 'gate') { gatePaused = true; gateEnded(); }
+        else if (m.why === 'auth_bridge' && house) { banner('bad', 'The bridge no longer recognises you. Reload this page.'); }
         else if (m.why === 'auth_bridge') { banner('bad', 'Your sign-in ended. Sign in again, then press Resume.'); LS.del('immichUploadToken'); show('signin', true); }
         else { banner('bad', 'Needs attention: ' + m.text); }
         setRun('paused');

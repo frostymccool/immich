@@ -46,6 +46,7 @@ EDITABLE = (
     "public_url",
     "home_url",
     "pages_via_proxy",
+    "house_signin",
     "house_api_url",
     "house_group",
     "house_event_topic",
@@ -178,7 +179,7 @@ def validate(cfg: Config, changes: dict[str, Any], browse_roots: list[str]) -> d
         else:
             out["people_root"] = ""
 
-    for flag in ("album_from_folder", "auto_fix", "paused", "mqtt_legacy", "pages_via_proxy"):
+    for flag in ("album_from_folder", "auto_fix", "paused", "mqtt_legacy", "pages_via_proxy", "house_signin"):
         if flag in changes:
             raw = changes[flag]
             if isinstance(raw, bool):

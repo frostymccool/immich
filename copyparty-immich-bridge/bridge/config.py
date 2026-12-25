@@ -113,6 +113,7 @@ class Config:
     house_api_url: str = ""  # follow the household's accounts (bridge/house_users.py); the token is in <state>/house.token
     house_group: str = "home_sites"
     house_event_topic: str = ""  # MQTT topic of its change notices (a hint only)
+    house_signin: bool = False  # /upload trusts the sign-in proxy's Remote-Email header instead of asking for a password
     pages_via_proxy: bool = False  # pages opened on the plain port go to public_url (https) instead
 
     # Explicit extension allow-list; empty = ask Immich /server/media-types.
@@ -140,10 +141,10 @@ class Config:
     # address copyparty sees as the bridge's own (the shared docker network, e.g. http://copyparty:3923).
     copyparty_url: str = ""
     copyparty_verify_tls: bool = True
-    # The bridge's own copyparty account for uploads (rw on every person's volume): a root-only file holding its
-    # password, mounted read-only. Empty = each person saves their own copyparty password (older setups).
-    copyparty_bridge_password_file: str = ""
-    copyparty_bridge_user: str = "bridge"
+    # Name the person to copyparty instead of using their password: a root-only file (mounted read-only) holding the
+    # secret header name of copyparty's --idp-h-key. Empty = each person saves their own copyparty password.
+    copyparty_identity_key_file: str = ""
+    copyparty_user_header: str = "X-Bridge-User"  # copyparty's --idp-h-usr
     # Reverse proxies whose X-Forwarded-For is believed (addresses or networks, e.g. the HTTPS front door).
     trusted_proxies: list[str] = field(default_factory=list)
 
@@ -247,6 +248,7 @@ class Config:
             mqtt_owner=e.get("MQTT_OWNER", "").strip(),
             public_url=e.get("PUBLIC_URL", "").strip().rstrip("/"),
             home_url=e.get("HOME_URL", "").strip(),
+            house_signin=e.get("HOUSE_SIGNIN", "false").strip().lower() in ("1", "true", "yes", "on"),
             pages_via_proxy=e.get("PAGES_VIA_PROXY", "false").strip().lower() in ("1", "true", "yes", "on"),
             include_extensions=include_extensions,
             bind_host=e.get("BIND_HOST", "0.0.0.0").strip() or "0.0.0.0",
@@ -263,8 +265,8 @@ class Config:
             build=e.get("BRIDGE_BUILD", "").strip()[:60],
             copyparty_url=e.get("COPYPARTY_URL", "").strip().rstrip("/"),
             copyparty_verify_tls=e.get("COPYPARTY_VERIFY_TLS", "true").strip().lower() not in ("0", "false", "no"),
-            copyparty_bridge_password_file=e.get("COPYPARTY_BRIDGE_PASSWORD_FILE", "").strip(),
-            copyparty_bridge_user=e.get("COPYPARTY_BRIDGE_USER", "bridge").strip() or "bridge",
+            copyparty_identity_key_file=e.get("COPYPARTY_IDENTITY_KEY_FILE", "").strip(),
+            copyparty_user_header=e.get("COPYPARTY_USER_HEADER", "").strip() or "X-Bridge-User",
             trusted_proxies=[p for p in e.get("TRUSTED_PROXIES", "").replace(",", " ").split() if p],  # IPv6 has colons
         )
 

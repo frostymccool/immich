@@ -279,10 +279,10 @@ curl -fsSL https://raw.githubusercontent.com/frostymccool/immich/feature/copypar
   <project>_default` shows the network), keep `rproxy: 1`, and restart copyparty.
 - Each person needs a copyparty login that can write to their own volume. The page asks for it once and the bridge
   keeps it in `/data/uploads.json` (readable only by the bridge). Receipts of browser uploads are in `/data/receipts.db`.
-- Or, better: give copyparty a `bridge` account with `rw` (no move/delete) on each person's volume, put its password
-  in a root-only file in a folder of its own (mode 0600), and run the installer with
-  `COPYPARTY_BRIDGE_SECRET=/that/folder/file` (remembered). Then nobody enters a copyparty password on the page and
-  none is stored; the bridge picks each person's volume from their folder `<name>-<their Immich id>`.
+- Or, without stored passwords: in `copyparty.conf` set `idp-h-usr: X-Bridge-User` and `idp-h-key: <a long random header
+  name>` (16 or more of a-z, 0-9, -), put that same name in a file (mode 0600) in a folder of its own, and run the
+  installer with `COPYPARTY_IDENTITY_KEY=/that/folder/file` (remembered). Each person's copyparty user must be named like
+  their volume. Anything else that `xff-src` trusts should remove `X-Bridge-User` from visitors' requests.
 
 ## Update, remove, options
 

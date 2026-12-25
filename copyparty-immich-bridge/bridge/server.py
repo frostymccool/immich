@@ -215,9 +215,11 @@ UPLOAD_MQTT = """  ImmichBridge/state/uploads           JSON of browser uploads 
                                        bytes_per_s, files_confirmed, chunks, bytes, failures, needs_password
 """
 UPLOAD_HTTP = """
-## Browser uploads (a person signed in with Immich: X-Immich-Token; or the bridge token + user)
+## Browser uploads (a person signed in with Immich: X-Immich-Token; or by the
+home sign-in proxy, only from the page itself; or the bridge token + user)
 GET  {page}/upload                  the upload page (needs the https address: browsers hash files only in a secure page)
 POST {page}/api/session             {{"email", "password"}} -> Immich access token for the page (never stored by the bridge)
+GET  {page}/api/upload/mode         {{"signin": "house" | "immich"}}: which of the two this bridge uses
 GET  {page}/api/upload/me           the person, their copyparty user/folder, password_set, needs_password, settings
 POST {page}/api/upload/plan         rounds: {{files}} -> {{need: byte ranges}} -> ... -> {{v:1, groups:[{{files, folder,
                                     destination:{{path}}, alternatives, day, camera}}]}} (the phone app's folder names)

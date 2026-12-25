@@ -20,7 +20,7 @@ from typing import Any, Callable
 import requests
 
 from .upload_plan import Planner, PlanError, place_names_from, places_on_day_from
-from .upload_proxy import UploadError, UploadProxy, client_ip
+from .upload_proxy import UploadError, UploadProxy, client_ip, from_proxy
 
 log = logging.getLogger(__name__)
 
@@ -78,7 +78,8 @@ class SignInGuard:
 class UploadRoutes:
     def __init__(self, proxy: UploadProxy | None, immich_url: Callable[[], str], verify_tls: Callable[[], bool],
                  trusted: list, describe: Callable[[str], dict | None], api_key_of: Callable[[str], str] | None = None,
-                 planner: Planner | None = None, status_of: Callable[[str, str, int], dict] | None = None):
+                 planner: Planner | None = None, status_of: Callable[[str, str, int], dict] | None = None,
+                 house_signin: Callable[[], bool] = lambda: False, house_person: Callable[[str], str | None] | None = None):
         self.proxy = proxy
         self.status_of = status_of  # (uid, path inside the volume, size) -> {"stage", "detail", "immich_type"}
         self.api_key_of = api_key_of
@@ -88,6 +89,8 @@ class UploadRoutes:
         self.trusted = trusted
         self.describe = describe
         self.signin = SignInGuard()
+        self._house_on = house_signin
+        self.house_person = house_person  # signed-in house email -> bridge user, or None
 
     # -- helpers ------------------------------------------------------------------------------------------------
 
@@ -101,8 +104,32 @@ class UploadRoutes:
             return True
         return h.headers.get("X-Forwarded-Proto", "") == "https" and self.ip_of(h) != peer
 
+    def house_signin(self) -> bool:
+        """The sign-in proxy says who the person is. Needs a known proxy: without one its header can't be believed."""
+        return bool(self._house_on() and self.trusted and self.house_person)
+
+    def _house_caller(self, h) -> str | None:
+        """The bridge user the sign-in proxy vouches for. Its Remote-Email counts only when the connection itself comes
+        from that proxy, and only with the page's own X-Upload-Page header: another site can make a signed-in browser
+        send a request here, but not with that header (it needs a CORS permission the bridge never gives)."""
+        emails = h.headers.get_all("Remote-Email") or []
+        if not from_proxy(h.client_address[0], self.trusted) or len(emails) != 1 or not emails[0].strip():
+            h._send_json(401, {"error": "Open this page on the bridge's https address, through the home sign-in.", "kind": "house"})
+            return None
+        if h.headers.get("X-Upload-Page") != "1":
+            h._send_json(403, {"error": "only the upload page itself may do this", "kind": "house"})
+            return None
+        uid = self.house_person(emails[0].strip())
+        if uid is None or self.describe(uid) is None:
+            h._send_json(403, {"error": "You are signed in, but this home account is not set up for uploads here (or is switched "
+                               "off). Ask whoever runs the bridge.", "kind": "not_person"})
+            return None
+        return uid
+
     def _caller(self, h, query: dict, body: dict | None) -> str | None:
         """The bridge user the request is for; sends the error itself and returns None."""
+        if self.house_signin() and not h.headers.get("X-Bridge-Token") and not h.headers.get("X-Immich-Token"):
+            return self._house_caller(h)
         if h.headers.get("X-Immich-Token") and not h.headers.get("X-Bridge-Token"):
             got = h._immich_caller()
             return None if got is None else got[0]
@@ -141,10 +168,10 @@ class UploadRoutes:
     def _me(self, uid: str) -> dict:
         pub = self.proxy.store.public(uid)
         d = self.describe(uid) or {}
-        if self.proxy.service_active():
+        if self.proxy.identity_active():
             vol = self.proxy.volume_for(uid)
             return {"user": uid, "name": d.get("name", ""), "cp_user": "", "volume": vol, "password_set": False,
-                    "needs_password": False, "service_login": True, "no_volume": not vol, "settings": pub["settings"]}
+                    "needs_password": False, "identity_login": True, "no_volume": not vol, "settings": pub["settings"]}
         user, volume = self._defaults(uid)
         return {
             "user": uid,
@@ -184,6 +211,9 @@ class UploadRoutes:
             return True
         if not route.startswith("/api/upload/") and route != "/api/upload":
             return False
+        if route == "/api/upload/mode" and method == "GET":
+            h._send_json(200, {"signin": "house" if self.house_signin() else "immich"})
+            return True
         if self.proxy is None:
             h._send_json(503, {"error": "uploads are switched off on this bridge (COPYPARTY_URL is not set)", "kind": "off"})
             return True
@@ -261,6 +291,10 @@ class UploadRoutes:
     def _session_post(self, h) -> None:
         """Immich sign-in on the page: email + password -> Immich /api/auth/login -> the access token, to the page.
         The bridge never stores the password or the token."""
+        if self.house_signin():
+            h.close_connection = True  # the body (a password) is not read
+            h._send_json(409, {"error": "Sign in with the home sign-in; no Immich password is needed here.", "kind": "not_needed"})
+            return
         ip = self.ip_of(h)
         if not self._secure(h):
             h._send_json(403, {"error": "sign in on the bridge's https address", "kind": "insecure"})
@@ -331,8 +365,8 @@ class UploadRoutes:
         uid = self._caller(h, query, body)
         if not uid:
             return
-        if self.proxy.service_active():
-            raise UploadError(409, "not_needed", "No copyparty password is needed: the bridge uploads with its own login.")
+        if self.proxy.identity_active():
+            raise UploadError(409, "not_needed", "No copyparty password is needed: the bridge tells copyparty who you are.")
         user, volume = self._defaults(uid)
         cp_user = body.get("cp_user", user)
         vol = self.proxy.store.public(uid)["volume"] or volume  # never from the page

@@ -427,22 +427,22 @@ def test_trusted_proxies_must_be_addresses(box):
     assert r.returncode == 0 and "TRUSTED_PROXIES" not in box.override.read_text().split("BRIDGE_BUILD")[0].split("COPYPARTY_URL")[1]
 
 
-def test_bridge_secret_mounts_its_folder_read_only_and_is_remembered(box, tmp_path):
+def test_identity_key_mounts_its_folder_read_only_and_is_remembered(box, tmp_path):
     sdir = tmp_path / "secrets"
-    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "COPYPARTY_BRIDGE_SECRET": str(sdir / "copyparty-bridge")})
+    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "COPYPARTY_IDENTITY_KEY": str(sdir / "identity-key")})
     assert r.returncode != 0 and "does not exist yet" in (r.stdout + r.stderr)  # docker would make a folder there
     sdir.mkdir()
-    (sdir / "copyparty-bridge").write_text("s3cret-never-in-the-override\n")
-    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "COPYPARTY_BRIDGE_SECRET": str(sdir / "copyparty-bridge")})
+    (sdir / "identity-key").write_text("s3cret-never-in-the-override\n")
+    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "COPYPARTY_IDENTITY_KEY": str(sdir / "identity-key")})
     assert r.returncode == 0, r.stdout + r.stderr
     text = box.override.read_text()
-    assert f"      - {sdir}:/run/secrets/copyparty-bridge:ro\n" in text
-    assert "      COPYPARTY_BRIDGE_PASSWORD_FILE: /run/secrets/copyparty-bridge/copyparty-bridge\n" in text
-    assert "s3cret" not in text and "the bridge's own account" in r.stdout
+    assert f"      - {sdir}:/run/secrets/copyparty-identity:ro\n" in text
+    assert "      COPYPARTY_IDENTITY_KEY_FILE: /run/secrets/copyparty-identity/identity-key\n" in text
+    assert "s3cret" not in text and "the bridge says who each person is" in r.stdout
     again = box.run()  # update-bridge.sh: no variables
     assert again.returncode == 0 and box.override.read_text() == text
-    off = box.run(env={"COPYPARTY_BRIDGE_SECRET": "none"})
-    assert off.returncode == 0 and "copyparty-bridge" not in box.override.read_text()
+    off = box.run(env={"COPYPARTY_IDENTITY_KEY": "none"})
+    assert off.returncode == 0 and "identity-key" not in box.override.read_text()
 
 
 def test_bridge_hosts_are_added_to_the_bridge_only_and_remembered(box):
@@ -459,8 +459,8 @@ def test_bridge_hosts_are_added_to_the_bridge_only_and_remembered(box):
     assert bad.returncode != 0 and "name=address" in (bad.stdout + bad.stderr)
 
 
-def test_bridge_secret_must_be_a_plain_absolute_path(box):
-    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "COPYPARTY_BRIDGE_SECRET": "rel/path"})
+def test_identity_key_must_be_a_plain_absolute_path(box):
+    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "COPYPARTY_IDENTITY_KEY": "rel/path"})
     assert r.returncode != 0 and "absolute file path" in (r.stdout + r.stderr)
-    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "COPYPARTY_BRIDGE_SECRET": "/x:/etc\n      X: y"})
+    r = box.run(env={"APP_FOLDER": "Work", "UPLOADS": "1", "COPYPARTY_IDENTITY_KEY": "/x:/etc\n      X: y"})
     assert r.returncode != 0 and "absolute file path" in (r.stdout + r.stderr)

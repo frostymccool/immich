@@ -199,12 +199,17 @@ copyparty folder**; the bridge then imports it as usual. Switch it on with `UPLO
   sign in here.
 
 The admin can upload for anyone: the bridge page's **Upload** button opens `/upload?user=<person>` with the bridge
-token (that person's copyparty login is still needed, unless the bridge has its own copyparty account, below).
+token (that person's copyparty login is still needed, unless the bridge names people to copyparty, below).
 
-With `COPYPARTY_BRIDGE_SECRET` (installer) the bridge uploads with copyparty's own `bridge` account (write, no
-move/delete, on each person's volume), whose password is only in that root-only file: nobody types or saves a
-copyparty password on the page. The bridge then keeps people apart itself: each person's volume comes from their own
-record (the folder `<name>-<their Immich id>` is volume `/<name>`), never from the page.
+**Behind a household sign-in.** Two independent switches replace the two passwords:
+
+- `house_signin` (env `HOUSE_SIGNIN`): `/upload` believes the `Remote-Email` header of the sign-in proxy (only from
+  `TRUSTED_PROXIES`) and matches it to a person through `house_api_url`, so nobody types an Immich password. The proxy
+  **must remove** any `Remote-*` header a visitor sends, on every path including those it lets through unsigned.
+- `COPYPARTY_IDENTITY_KEY` (installer): the bridge tells copyparty who each person is (`idp-h-usr: X-Bridge-User`) and
+  proves it with a secret header (`idp-h-key`, its name kept in that root-only file). No copyparty password is typed or
+  stored, and copyparty still applies each person's own rights. The name is the person's volume: the folder
+  `<name>-<their Immich id>` is volume and copyparty user `<name>`; it never comes from the page.
 
 ### Install as an app
 

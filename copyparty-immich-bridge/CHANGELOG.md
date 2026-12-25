@@ -5,6 +5,17 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.17 - browser upload without passwords, behind a household sign-in
+
+- `house_signin` (env `HOUSE_SIGNIN`, off): `/upload` takes the person from the sign-in proxy's `Remote-Email` instead of
+  asking for an Immich password. Believed only from `TRUSTED_PROXIES` and only for the page's own requests, and only for
+  house accounts that are allowed. The proxy must remove such headers from visitors.
+- `COPYPARTY_IDENTITY_KEY` (installer, off): the bridge tells copyparty who each person is (copyparty's `idp-h-usr` +
+  `idp-h-key`), so no copyparty password is typed or stored, and copyparty still applies each person's own rights. It
+  replaces 0.14.9's `COPYPARTY_BRIDGE_SECRET` (one shared account), which was never used.
+- If the key can't be read or copyparty refuses it, uploads pause; they never fall back to a saved password.
+- A handshake that meets copyparty reloading itself is retried quietly.
+
 ## 0.14.16 - names only your network knows
 
 - Installer option `BRIDGE_HOSTS="name=address ..."` (remembered) for a Docker host whose DNS cannot resolve, for
