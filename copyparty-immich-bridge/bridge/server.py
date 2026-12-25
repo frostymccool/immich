@@ -29,7 +29,7 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from bridge import __version__
+from bridge import __version__, house
 from bridge.browse import BrowseError, list_dir
 from bridge.config import Config
 from bridge.geofix import GeoFix, GeoFixError
@@ -261,6 +261,8 @@ def make_handler(
         # -- helpers ---------------------------------------------------------------
 
         def _send_bytes(self, code: int, body: bytes, ctype: str, extra: dict[str, str] | None = None) -> None:
+            if ctype.startswith("text/html"):
+                body = house.inject(body, cfg.home_url)
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
@@ -664,6 +666,10 @@ def make_handler(
             url = urlparse(self.path)
             route = url.path
             query = parse_qs(url.query)
+            elsewhere = house.redirect_to(cfg, self.client_address[0], self.path)
+            if elsewhere:
+                self._send_bytes(302, b"", "text/plain; charset=utf-8", {"Location": elsewhere})
+                return
             if uploads is not None and uploads.handle(self, "GET", route, query):
                 return
             if pwa.handle(self, "GET", route, uploads is not None):
@@ -672,7 +678,7 @@ def make_handler(
             if route in ("/", "/ui", "/index.html"):
                 self._send_bytes(200, _load_ui(), "text/html; charset=utf-8")
             elif route == "/healthz":
-                self._send_json(200, {"ok": True, "version": __version__, "build": cfg.build})
+                self._send_json(200, {"status": "ok", "ok": True, "version": __version__, "build": cfg.build})
             elif route == "/status":
                 self._send_status(query)
             elif route == "/status/me":
@@ -680,11 +686,7 @@ def make_handler(
             elif route == "/mqtt":
                 body = mqtt_page.render(cfg.mqtt_envelope_root, cfg.mqtt_owner, cfg.mqtt_legacy, cfg.mqtt_url.split("@")[-1].split("//")[-1] if cfg.mqtt_url else "",
                                         cfg.build or "").encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_bytes(200, body, "text/html; charset=utf-8")
             elif route == "/llms.txt":
                 body = llms_txt(cfg).encode()
                 self.send_response(200)

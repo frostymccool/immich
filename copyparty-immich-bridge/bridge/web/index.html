@@ -414,8 +414,11 @@
   function api(method, path, body) {
     var opt = { method: method, headers: { 'X-Bridge-Token': token } };
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    opt.redirect = 'manual';   // an expired sign-in at the proxy answers with a redirect: reload to sign in again
     return fetch(path, opt).then(function (r) {
+      if (r.type === 'opaqueredirect') { location.reload(); throw new Error('auth'); }
       return r.json().catch(function () { return {}; }).then(function (j) {
+        if (r.status === 401 && r.headers.get('x-tinyauth-location')) { location.reload(); throw new Error('auth'); }
         if (r.status === 401) { signOut('That token was not accepted.'); throw new Error('auth'); }
         if (!r.ok) { var e = new Error(j.error || ('HTTP ' + r.status)); e.problems = j.problems; e.status = r.status; throw e; }
         return j;

@@ -44,6 +44,8 @@ EDITABLE = (
     "mqtt_owner",
     "mqtt_legacy",
     "public_url",
+    "home_url",
+    "pages_via_proxy",
     "people_root",
     "paused",
     "include_extensions",
@@ -173,7 +175,7 @@ def validate(cfg: Config, changes: dict[str, Any], browse_roots: list[str]) -> d
         else:
             out["people_root"] = ""
 
-    for flag in ("album_from_folder", "auto_fix", "paused", "mqtt_legacy"):
+    for flag in ("album_from_folder", "auto_fix", "paused", "mqtt_legacy", "pages_via_proxy"):
         if flag in changes:
             raw = changes[flag]
             if isinstance(raw, bool):
@@ -194,7 +196,7 @@ def validate(cfg: Config, changes: dict[str, Any], browse_roots: list[str]) -> d
             exts.discard("")
             out["include_extensions"] = exts
 
-    for key, schemes in (("mqtt_url", ("mqtt://",)), ("public_url", ("http://", "https://"))):
+    for key, schemes in (("mqtt_url", ("mqtt://",)), ("public_url", ("http://", "https://")), ("home_url", ("https://",))):
         if key in changes:
             raw = str(changes[key] or "").strip().rstrip("/")
             if raw and not raw.startswith(schemes):

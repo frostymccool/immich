@@ -5,6 +5,14 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.14.13 - behind a household sign-in
+
+- `home_url` (env HOME_URL): every page gets the shared home header (the proxy serves /_house/header.js).
+- `pages_via_proxy` (env PAGES_VIA_PROXY): pages opened on the plain port by anything but the proxy go to the https
+  address, so its sign-in cannot be skipped. /healthz, /status, /llms.txt, /mqtt and token-carrying API calls stay.
+- /healthz answers with "status": "ok" (and "ok": true as before).
+- An expired proxy sign-in reloads the page instead of reporting a wrong token.
+
 ## 0.14.12 - works with Immich 4 as well as 3
 
 - Changing a photo's time or place uses PATCH (Immich 4), falling back to PUT (Immich 3 and older).

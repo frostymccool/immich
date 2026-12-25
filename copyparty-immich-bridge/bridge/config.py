@@ -109,6 +109,8 @@ class Config:
     mqtt_legacy: bool = True
     mqtt_owner: str = ""
     public_url: str = ""
+    home_url: str = ""  # a household home page: puts the shared header on the pages (behind a sign-in proxy)
+    pages_via_proxy: bool = False  # pages opened on the plain port go to public_url (https) instead
 
     # Explicit extension allow-list; empty = ask Immich /server/media-types.
     include_extensions: set[str] = field(default_factory=set)
@@ -241,6 +243,8 @@ class Config:
             mqtt_legacy=e.get("MQTT_LEGACY", "true").strip().lower() not in ("0", "false", "no", "off"),
             mqtt_owner=e.get("MQTT_OWNER", "").strip(),
             public_url=e.get("PUBLIC_URL", "").strip().rstrip("/"),
+            home_url=e.get("HOME_URL", "").strip(),
+            pages_via_proxy=e.get("PAGES_VIA_PROXY", "false").strip().lower() in ("1", "true", "yes", "on"),
             include_extensions=include_extensions,
             bind_host=e.get("BIND_HOST", "0.0.0.0").strip() or "0.0.0.0",
             bind_port=_int("BIND_PORT", 8099, minimum=1),
