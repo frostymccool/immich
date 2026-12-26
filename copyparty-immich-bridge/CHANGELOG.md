@@ -5,6 +5,22 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.15.0 - wrong camera times: more are found, and each correction is noted in Immich
+
+- **Note and tag.** Every picture whose date or time the bridge corrects gets the line `bridge: date/time fixed from
+  2026-06-10 12:52:36 (no time zone) to 2026-06-10 09:52:36 (America/Los_Angeles)` as the last line of its description
+  in Immich, below any description already there, and the tag `Bridge/Date-time fixed` (`AUTO_FIX_TIME_TAG`; empty = no
+  tag). A second correction updates that one line. File names and the files themselves are not changed.
+- **Earlier corrections** get the same line and tag, 20 per pass after the new work (`AUTO_FIX_NOTE_BATCH=0` leaves
+  them as they are).
+- **DJI Osmo 360 clips** (`CAM_<date><time>_...`): the name is the camera's clock and the tag in the file is UTC, so
+  the true time and the camera's zone are known. Immich showed these in UTC, some at the time the recording ended.
+- **Photos from a camera left on another time zone** (no zone in the file, Insta360 names): corrected when the second
+  the file was written and a video of the same camera nearest in time agree on the zone the clock was on. The setting
+  may change during a day. Picture matching could not settle such a day, because it expects one offset per folder.
+- Only files still waiting are looked at again after the update (rules version 5); every file is read again once
+  (reader version 7).
+
 ## 0.14.17 - browser upload without passwords, behind a household sign-in
 
 - `house_signin` (env `HOUSE_SIGNIN`, off): `/upload` takes the person from the sign-in proxy's `Remote-Email` instead of

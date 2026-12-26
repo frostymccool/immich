@@ -101,8 +101,12 @@ VIDEO_EXT = {"mp4", "mov", "insv", "lrv", "360", "m4v", "avi", "mts", "mkv"}
 # Its QuickTime CreateDate is that clock turned into UTC with the zone set IN THE CAMERA (seen on real files: hours off,
 # not always the zone the camera was really in), so for a zone-less match the name is the trustworthy local clock.
 INSTA360_NAME = re.compile(r"^(?:VID|LRV|IMG)_(\d{8}_\d{6})(?:_\d{2})?_\d{3}\.", re.I)
+# DJI names carry the camera's wall clock too: CAM_20260610144013_0001_D.MP4 (Osmo 360), DJI_20260610144013_0001_D.MP4.
+# Seen on real Osmo 360 files: the QuickTime CreateDate is the true instant in UTC (name 14:40:13, tag 22:40:14 on a
+# camera set to UTC-8). Some DJI drones store the wall clock in that tag instead, so name = tag proves nothing.
+DJI_NAME = re.compile(r"^(?:CAM|DJI)_(\d{14})_", re.I)
 QUICKTIME_KEYS = ("CreateDate", "MediaCreateDate")
-READER_VERSION = 6  # bump whenever a change to reading metadata must invalidate the cached files table
+READER_VERSION = 7  # bump whenever a change to reading metadata must invalidate the cached files table
 
 
 class GeoFixError(Exception):
@@ -135,6 +139,17 @@ def insta360_clock(path: str) -> datetime | None:
         return None
     try:
         return datetime.strptime(m.group(1), "%Y%m%d_%H%M%S")
+    except ValueError:
+        return None
+
+
+def dji_clock(path: str) -> datetime | None:
+    """The camera's wall clock from a DJI file name, or None for any other name."""
+    m = DJI_NAME.match(os.path.basename(path))
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%Y%m%d%H%M%S")
     except ValueError:
         return None
 
@@ -674,6 +689,11 @@ class GeoFix:
                     # camera was left on (often the previous trip's), so together they pin the instant exactly
                     wall = insta360_clock(p)
                     if wall is not None:
+                        offset = clock_offset(wall, taken)
+                        taken = wall
+                    elif dji_clock(p) is not None and clock_offset(dji_clock(p), taken):
+                        # a DJI name hours away from the tag by a real zone: the tag is UTC (equal = cannot tell)
+                        wall = dji_clock(p)
                         offset = clock_offset(wall, taken)
                         taken = wall
                     elif isinstance(t.get("TimeZone"), (int, float)) and abs(t["TimeZone"]) <= 14 * 60:

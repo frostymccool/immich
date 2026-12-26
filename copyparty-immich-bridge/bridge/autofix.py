@@ -13,6 +13,13 @@ is logged with the values it replaced (table `changes`).
   similarity of Immich's CLIP model at or above `AUTO_FIX_SAME_MOMENT`). When at least 3 such pairs agree within
   3 minutes on the camera's offset, every file of that camera in that folder is corrected by it.
 
+- **A camera left on another time zone** (photos with no zone stored): the second the camera wrote the file gives
+  the zone its clock was on, and it counts only when a video of the same camera, nearest in time, proves that same
+  zone (its name holds the wall clock, its tag the UTC time). The setting may change during the day.
+
+Every time correction leaves a line under the picture's description in Immich ("bridge: date/time fixed from ... to
+...") and a tag, so corrected pictures can be found.
+
 Everything else stays untouched and is listed for review with the reason, and is looked at again later because new
 photos can settle it.
 """
@@ -23,6 +30,7 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 import statistics
 import threading
@@ -31,7 +39,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from bridge.geofix import _iso_utc, haversine_km, neighbour_from_asset, parse_exif_time, zone_at
+from bridge.geofix import _iso_utc, clock_offset, haversine_km, insta360_clock, neighbour_from_asset, parse_exif_time, zone_at
 from bridge.pressure import PRESSURE
 
 log = logging.getLogger(__name__)
@@ -41,7 +49,7 @@ CLOSE_S = 600  # one reference photo alone is enough only this close
 AGREE_KM = 5.0  # references further apart than this mean the owner was travelling: not safe to pick one
 RECHECK_S = 6 * 3600
 CLOCK_RECHECK_S = 1800  # an undecided camera clock: new trusted pictures (a clip just corrected) may settle it
-RULES_VERSION = 4  # bump when new rules should look at every file waiting for review again
+RULES_VERSION = 5  # bump when new rules should look at every file waiting for review again
 BATCH = 50  # files per pass: each change makes Immich re-read the file, so big passes overload a small server
 PAUSE_S = float(os.environ.get("AUTO_FIX_PAUSE_S", "6"))  # between two changes: 50 x 6 s spreads a batch over the 5-minute cycle
 SAME_MOMENT = float(os.environ.get("AUTO_FIX_SAME_MOMENT", "0.85"))  # CLIP similarity of two shots of the same moment
@@ -52,6 +60,14 @@ OUTING_S = 3 * 3600
 ZONE_REACH_S = 24 * 3600  # the widest look for the zone of the owner's other devices, when none is within OUTING_S
 UNSET_ZONES = ("", "UTC", "UTC+0", "UTC-0")  # what Immich shows for a video that states no zone
 MAX_CLOCK_S = 26 * 3600
+ZONE_SIBLING_S = 12 * 3600  # how far (camera clock) a video may be to vouch for the zone a photo's camera was on
+NOTE = "bridge: date/time fixed from "
+# earlier corrections that get their note and tag per pass, after the new work (AUTO_FIX_NOTE_BATCH=0: none)
+NOTE_BATCH = int(os.environ.get("AUTO_FIX_NOTE_BATCH", "20") or 0)
+# The tag every time-corrected picture gets in Immich ('Parent/Child' nests it); AUTO_FIX_TIME_TAG= (empty) = no tag
+TIME_TAG = os.environ.get("AUTO_FIX_TIME_TAG", "Bridge/Date-time fixed").strip()
+# Insta360 names: with a two-digit lens field (360 cameras) or without (the small action cameras)
+_INSTA_SHAPE = re.compile(r"^(?:VID|LRV|IMG)_\d{8}_\d{6}(_\d{2})?_\d{3}\.", re.I)
 SAMPLE = 80  # pictures of one camera compared with the references
 MAX_REFS = 400
 NO_ZONE = "the camera's clock has no time zone, so its true time is not known"
@@ -112,6 +128,30 @@ def describe_offset(seconds: float) -> str:
     return (" ".join(p for p in parts if p) or "0 s") + (" behind" if seconds < 0 else " ahead of") + (" UTC" if seconds < 0 else " UTC")
 
 
+def utc_name(offset_min: int) -> str:
+    return f"UTC{'+' if offset_min >= 0 else '-'}{abs(offset_min) // 60:02d}:{abs(offset_min) % 60:02d}"
+
+
+def shown_time(local, zone: str) -> str:
+    """'2026-12-25 12:52:36 (no time zone)': a local time as Immich shows it, with the zone it is in."""
+    text = local.strftime("%Y-%m-%d %H:%M:%S") if isinstance(local, datetime) else str(local or "")[:19].replace("T", " ")
+    return f"{text or 'no date'} ({zone or 'no time zone'})"
+
+
+def with_note(description: str | None, before: str, after: str) -> str:
+    """The description with the correction line as its LAST line. A line from an earlier correction is replaced, and
+    the time it started from is kept, so the line always reads from the first wrong time to the current one."""
+    kept = []
+    for line in (description or "").splitlines():
+        if line.startswith(NOTE) and " to " in line:
+            before = line[len(NOTE):].rsplit(" to ", 1)[0]
+        else:
+            kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    return "\n".join([*kept, f"{NOTE}{before} to {after}"])
+
+
 def tz_of(hint: str):
     """An IANA name or 'UTC±HH:MM' -> tzinfo, else None."""
     if not hint:
@@ -154,9 +194,12 @@ class AutoFix:
         self._db.execute("""CREATE TABLE IF NOT EXISTS clocks (folder TEXT, camera TEXT, status TEXT, offset_s REAL, zone TEXT,
             pairs INTEGER, reason TEXT, checked_at REAL, PRIMARY KEY (folder, camera))""")
         self._db.execute("CREATE TABLE IF NOT EXISTS embeds (asset_id TEXT PRIMARY KEY, vec TEXT)")
+        self._db.execute("CREATE TABLE IF NOT EXISTS notes (asset_id TEXT PRIMARY KEY, at REAL)")  # note + tag are in Immich
         version = self._db.execute("PRAGMA user_version").fetchone()[0]
         if version < RULES_VERSION:
-            self._db.execute("UPDATE autofix SET checked_at=0, status='review' WHERE status IN ('review','has_place')")
+            # 5 = new ways to know a zone-less camera's time: only the files still waiting are looked at again
+            self._db.execute("UPDATE autofix SET checked_at=0, status='review' WHERE status IN ({})".format(
+                "'review','has_place'" if version < 4 else "'review'"))
             if version < 3:  # a time zone a hand-set camera wrote is no longer proof: look at those files again
                 self._db.execute("UPDATE autofix SET checked_at=0, status='review' WHERE basis='file'")
             self._db.execute(f"PRAGMA user_version={RULES_VERSION}")
@@ -312,8 +355,41 @@ class AutoFix:
             return None, ""
         if f["offset_min"] is not None:
             return f["taken"] - timedelta(minutes=f["offset_min"]), "file"
-        clock = self._clock_for(f) or self._sibling_clock(f)
+        clock = self._clock_for(f) or self._sibling_clock(f) or self._camera_zone(f)
         return (f["taken"] - timedelta(seconds=clock[0]), "matched") if clock else (None, "")
+
+    def _camera_zone(self, f: dict) -> tuple[float, str] | None:
+        """The zone a camera's clock was on when it took a photo that stores none. Two things must agree: the second
+        the camera wrote the file (its modified time, kept through the upload) minus the clock in the photo, and the
+        zone proven by a video of the same camera nearest in time, before or after (name = wall clock, tag = UTC).
+        Either alone is not enough: a copied file has a new modified time, and the setting can change during a day."""
+        if f["video"] or f["taken"] is None or f["offset_min"] is not None or not f.get("mtime"):
+            return None
+        shape = _INSTA_SHAPE.match(f["name"])
+        if not shape:
+            return None
+        written = datetime.fromtimestamp(f["mtime"], timezone.utc).replace(tzinfo=None)
+        mine = clock_offset(f["taken"], written)
+        if mine is None or not -2 <= (written - (f["taken"] - timedelta(minutes=mine))).total_seconds() <= 120:
+            return None
+        paths = [p for p, _ in self._state.imported_assets() if os.path.dirname(p) == f["folder"]]
+        before = after = None
+        for g in self._gf._read_metadata(paths):
+            other = _INSTA_SHAPE.match(g["name"])
+            if (not g["video"] or g["offset_min"] is None or g["taken"] is None or insta360_clock(g["name"]) is None
+                    or not other or bool(other.group(1)) != bool(shape.group(1))
+                    or (f["camera"] and g["camera"] and g["camera"] != f["camera"])):
+                continue
+            gap = (g["taken"] - f["taken"]).total_seconds()
+            if abs(gap) > ZONE_SIBLING_S:
+                continue
+            if gap <= 0 and (before is None or gap > before[0]):
+                before = (gap, g["offset_min"])
+            if gap > 0 and (after is None or gap < after[0]):
+                after = (gap, g["offset_min"])
+        if mine not in {x[1] for x in (before, after) if x}:
+            return None
+        return mine * 60.0, utc_name(mine)
 
     def _sibling_clock(self, f: dict) -> tuple[float, str] | None:
         """A clip with no zone next to clips of the same numbered series whose UTC clock the file proves (GoPro zone tag):
@@ -429,6 +505,12 @@ class AutoFix:
                 if clock is not None:
                     offset_s, zone_hint = clock
                     basis, time_why = "matched", "UTC clock like the clips numbered next to it (their files prove it)"
+                else:
+                    clock = self._camera_zone(f)
+                    if clock is not None:
+                        offset_s, zone_hint = clock
+                        basis, time_why = "matched", (f"the camera's clock was on {zone_hint} then: its videos prove that zone "
+                                                      "and the file was written at that second")
         if offset_s is None:
             if has_place:
                 self._save(asset_id, path, "has_place")
@@ -436,7 +518,7 @@ class AutoFix:
             self._save(asset_id, path, "review", waiting)
             return "review"
         instant = f["taken"] - timedelta(seconds=offset_s)
-        shown = _iso_utc(exif.get("dateTimeOriginal"))
+        shown = _iso_utc(exif.get("dateTimeOriginal")) or _iso_utc(asset.get("fileCreatedAt"))  # no date read: the upload's
         instant_wrong = shown is not None and abs((shown - instant).total_seconds()) > 60
 
         place, why, place_why = None, "", ""
@@ -479,9 +561,15 @@ class AutoFix:
             fields.update(latitude=lat, longitude=lon)
         new_time = instant.replace(tzinfo=timezone.utc).astimezone(tz).isoformat() if tz else instant.strftime("%Y-%m-%dT%H:%M:%S+00:00")
         fields["dateTimeOriginal"] = new_time
+        if time_wrong:
+            after = shown_time(instant.replace(tzinfo=timezone.utc).astimezone(tz).replace(tzinfo=None) if tz else instant, zone or "UTC")
+            fields["description"] = with_note(exif.get("description"), shown_time(asset.get("localDateTime"), exif.get("timeZone") or ""), after)
         self._client.update_asset(asset_id, fields)
         if time_wrong:
             self._log_change(asset_id, "dateTimeOriginal", exif.get("dateTimeOriginal"), new_time, time_why)
+            self._log_change(asset_id, "description", exif.get("description"), fields["description"], "note of the time correction")
+            self._noted(asset_id)
+            self._tag(asset_id)
         if place is not None:
             self._log_change(asset_id, "place", None, f"{lat:.5f},{lon:.5f}", place_why)
         gap = int(abs((place["utc"] - instant).total_seconds())) if place else None
@@ -495,6 +583,59 @@ class AutoFix:
         log.info("auto-fix: %s %s%s", os.path.basename(path), "time corrected, " if time_wrong else "",
                  place_why or ("no place yet" if not has_place else "place kept"))
         return "applied" if done else "time_fixed"
+
+    # -- the note and the tag ----------------------------------------------------------------------------------------
+
+    def _noted(self, asset_id: str) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO notes VALUES (?,?)", (asset_id, time.time()))
+            self._db.commit()
+
+    def _tag(self, asset_id: str) -> None:
+        """The tag never fails a correction: a key without tag permissions is said once in the log."""
+        if not TIME_TAG:
+            return
+        try:
+            self._client.tag_asset(TIME_TAG, asset_id)
+        except Exception as ex:  # noqa: BLE001
+            if not self.__dict__.get("_tag_warned"):
+                log.warning("time-corrected pictures are not tagged %r: %s", TIME_TAG, ex)
+            self._tag_warned = True
+
+    def note_earlier(self, limit: int | None = None) -> int:
+        """Corrections made before the note existed get their line and tag too, a few per pass. The line starts from
+        the first time this bridge replaced (as logged) and ends at the time Immich shows now."""
+        limit = NOTE_BATCH if limit is None else limit
+        if limit <= 0:
+            return 0
+        with self._lock:
+            rows = self._db.execute("""SELECT c.asset_id, c.old FROM changes c WHERE c.field='dateTimeOriginal'
+                AND c.asset_id NOT IN (SELECT asset_id FROM notes)
+                AND c.at = (SELECT min(at) FROM changes WHERE asset_id=c.asset_id AND field='dateTimeOriginal')
+                ORDER BY c.at DESC LIMIT ?""", (limit,)).fetchall()
+        done = 0
+        for asset_id, old in rows:
+            if PRESSURE.busy:
+                break
+            try:
+                asset = self._client.get_asset(asset_id)
+            except Exception as ex:  # noqa: BLE001 - deleted in Immich since: nothing to note
+                log.debug("no note for %s: %s", asset_id, ex)
+                self._noted(asset_id)
+                continue
+            exif = asset.get("exifInfo") or {}
+            was = _iso_utc(old)
+            before = shown_time(was, "UTC") if was else "a time that was not recorded"
+            text = with_note(exif.get("description"), before, shown_time(asset.get("localDateTime"), exif.get("timeZone") or ""))
+            if text != (exif.get("description") or ""):
+                self._client.update_asset(asset_id, {"description": text})
+                self._log_change(asset_id, "description", exif.get("description"), text, "note of an earlier time correction")
+            self._noted(asset_id)
+            self._tag(asset_id)
+            done += 1
+            if PAUSE_S:
+                time.sleep(PAUSE_S)
+        return done
 
     # -- cameras with a wrong clock ---------------------------------------------------------------------------------
 
@@ -634,6 +775,14 @@ class AutoFix:
                         counts[f"clock {k}"] = v
                 except Exception as ex:  # noqa: BLE001
                     log.warning("camera clock check failed: %s", ex)
+                    PRESSURE.report_error(ex)
+            if not PRESSURE.busy:
+                try:
+                    n = self.note_earlier()
+                    if n:
+                        counts["earlier corrections noted"] = n
+                except Exception as ex:  # noqa: BLE001
+                    log.warning("noting earlier corrections failed: %s", ex)
                     PRESSURE.report_error(ex)
         finally:
             self.last_run = time.time()

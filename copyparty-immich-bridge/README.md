@@ -103,6 +103,8 @@ starts the bridge, asks only for the Immich API key). The manual steps below are
 | `LINK_RECHECK_HOURS` | `6` | How often every imported shared link is read again for files added since (at least 0.5; `0`/`off` = never). Watching a link ends only when the link itself says nothing is shared on 3 checks in a row over at least a day; network problems never end it. |
 | `LINK_KEEP_DAYS` | `7` | Days a file saved from a shared link stays on the NAS when automatic correction has not finished with it; once it is in Immich and corrected it is deleted at once. |
 | `XMP_WAIT_S` | `45` | Seconds a RAW photo (or a photo in a folder with XMP files) waits for its camera sidecar to arrive before it is imported; 0 = never wait. The sidecar goes to Immich with the photo. |
+| `AUTO_FIX_TIME_TAG` | `Bridge/Date-time fixed` | Immich tag put on every picture whose date or time the bridge corrected (`Parent/Child` nests it; the key needs `tag.create` and `tag.asset`). Empty = no tag. |
+| `AUTO_FIX_NOTE_BATCH` | `20` | Corrections made before 0.15.0 that get their note and tag per pass (after the new work); 0 = leave them as they are. |
 | `AUTO_FIX_PAUSE_S` | `6` | Seconds to wait after each automatic change (at most 50 every 5 minutes), so Immich never gets a burst. |
 | `BACKOFF_LOAD` / `BACKOFF_LOAD_OK` | `3.0` / `1.5` | Load per CPU at which the bridge backs off, and under which it resumes |
 | `BACKOFF_PING_S` | `5` | An Immich ping slower than this counts as overloaded |
@@ -261,6 +263,16 @@ It also corrects wrong camera clocks:
 - **Proven by the file**: a GoPro HERO11 or later stores its zone and keeps its clock in UTC, an Insta360 name holds the
   wall clock next to a UTC tag. When Immich shows a different instant, or the right instant in the wrong zone, the time is
   corrected even without a place. A clip exported without the zone tag follows the clips numbered within 5 of it.
+- **A DJI name next to its tag**: `CAM_20260610144013_0001_D.MP4` holds the camera's wall clock; when the tag in the
+  file is a real zone's distance away, the tag is the true instant in UTC (Osmo 360). Equal name and tag prove nothing.
+- **A camera left on another zone** (photos with no zone, Insta360 names): the second the camera wrote the file gives
+  the zone its clock was on; it counts only when a video of the same camera, nearest in time before or after, proves
+  that same zone. The setting may change during the day: a morning photo taken before the camera was set right follows
+  the morning's videos. A copied file (new modified time) or a video that disagrees proves nothing.
+- **The note and the tag**: every time correction adds the line `bridge: date/time fixed from <what Immich showed> to
+  <the corrected time>` as the last line of the picture's description in Immich (below anything already there; a later
+  correction updates that line and keeps the first time), and the tag `AUTO_FIX_TIME_TAG`. File names and the files
+  themselves are not changed. The description it replaced is in the `changes` table.
 - **Found from pictures**: for a camera with no zone (most compact and DSLR cameras), pictures of that camera in a
   folder are compared with pictures from devices whose clock is trusted (your phone, clips corrected above) using the
   image model of Immich's own machine-learning service. Shots of the SAME MOMENT (similarity of at least

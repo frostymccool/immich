@@ -184,7 +184,24 @@ class StubImmich:
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 m = re.fullmatch(r"/api/albums/([^/]+)/assets", self.path)
                 one = re.fullmatch(r"/api/assets/([^/]+)", self.path)
-                if one:
+                tagged = re.fullmatch(r"/api/tags/([^/]+)/assets", self.path)
+                if self.path == "/api/tags":
+                    if stub.__dict__.get("forbid_tags"):
+                        self._json(403, {"message": "Missing required permission: tag.create"})
+                        return
+                    tags = stub.__dict__.setdefault("tags", {})
+                    for name in json.loads(body)["tags"]:
+                        tags.setdefault(name, f"tag-{len(tags) + 1}")
+                    self._json(200, [{"id": tags[n], "value": n} for n in json.loads(body)["tags"]])
+                elif tagged:
+                    names = {v: k for k, v in stub.__dict__.get("tags", {}).items()}
+                    if tagged.group(1) not in names:
+                        self._json(400, {"message": "Not found or no tag.asset access"})
+                        return
+                    ids = json.loads(body)["ids"]
+                    stub.__dict__.setdefault("tagged", []).extend((names[tagged.group(1)], i) for i in ids)
+                    self._json(200, [{"id": i, "success": True} for i in ids])
+                elif one:
                     fields = json.loads(body)
                     stub.__dict__.setdefault("asset_updates", []).append((one.group(1), fields))
                     for a in stub.assets:  # like Immich: the edit shows in the asset's exif and its dates
@@ -192,6 +209,8 @@ class StubImmich:
                             exif = a.setdefault("exifInfo", {})
                             if "latitude" in fields:
                                 exif["latitude"], exif["longitude"] = fields["latitude"], fields["longitude"]
+                            if "description" in fields:
+                                exif["description"] = fields["description"]
                             if "dateTimeOriginal" in fields:
                                 from datetime import datetime as _dt, timezone as _tz
                                 t = _dt.fromisoformat(fields["dateTimeOriginal"])

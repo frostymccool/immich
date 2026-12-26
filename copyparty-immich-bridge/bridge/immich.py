@@ -330,6 +330,25 @@ class ImmichClient:
             resp = self._session.put(url, json=fields, timeout=self._timeout)
         self._explain(resp, "update a photo (asset.update)")
 
+    def tag_asset(self, tag: str, asset_id: str) -> None:
+        """Adds the tag (made on first use; 'Parent/Child' nests it) to one asset: PUT /tags (permission tag.create),
+        then PUT /tags/{id}/assets (tag.asset). The tag's id is remembered; a tag deleted in Immich is made again."""
+        ids = self.__dict__.setdefault("_tag_ids", {})
+        for attempt in (0, 1):
+            if tag not in ids:
+                resp = self._session.put(self._base + "/api/tags", json={"tags": [tag]}, timeout=self._timeout)
+                self._explain(resp, "make a tag (tag.create)")
+                found = [t.get("id") for t in resp.json() if t.get("value") == tag] or [t.get("id") for t in resp.json()]
+                if not found or not found[-1]:
+                    raise ImmichError(f"Immich did not return the tag {tag!r}")
+                ids[tag] = found[-1]
+            resp = self._session.put(f"{self._base}/api/tags/{ids[tag]}/assets", json={"ids": [asset_id]}, timeout=self._timeout)
+            if resp.status_code in (400, 404) and attempt == 0:
+                ids.pop(tag, None)  # the tag was deleted in Immich: make it again
+                continue
+            self._explain(resp, "tag a photo (tag.asset)")
+            return
+
     def search_places(self, name: str) -> list[dict]:
         """GET /search/places (permission asset.read): Immich's own place-name index."""
         resp = self._session.get(self._base + "/api/search/places", params={"name": name}, timeout=self._timeout)

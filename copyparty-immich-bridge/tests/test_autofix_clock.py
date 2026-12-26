@@ -54,8 +54,9 @@ def auto(rig, tmp_path, monkeypatch):  # noqa: F811
     state.close()
 
 
-def updates(rig):
-    return dict(rig.stub.__dict__.get("asset_updates", []))
+def updates(rig, note=False):
+    """Asset id -> the fields sent to Immich; the correction note (checked in its own tests) is left out unless asked."""
+    return {a: {k: v for k, v in f.items() if note or k != "description"} for a, f in rig.stub.__dict__.get("asset_updates", [])}
 
 
 def canon_set(rig, imported, seed, n=5, folder="Temple"):

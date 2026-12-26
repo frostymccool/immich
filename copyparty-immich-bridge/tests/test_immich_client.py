@@ -164,3 +164,15 @@ def test_an_asset_update_works_before_and_after_the_v4_change_of_method(major):
         client.update_asset("a1", {"latitude": 1.0, "longitude": 2.0})
         assert stub.asset_updates == [("a1", {"latitude": 1.0, "longitude": 2.0})]
         client.close()
+
+
+def test_a_tag_is_made_once_and_made_again_after_it_was_deleted_in_immich():
+    with StubImmich() as stub:
+        client = ImmichClient(stub.url, "key", "dev", timeout=3)
+        client.tag_asset("Bridge/Date-time fixed", "a1")
+        client.tag_asset("Bridge/Date-time fixed", "a2")
+        assert stub.tagged == [("Bridge/Date-time fixed", "a1"), ("Bridge/Date-time fixed", "a2")]
+        stub.tags.clear()  # deleted in Immich: the remembered id no longer exists
+        client.tag_asset("Bridge/Date-time fixed", "a3")
+        assert stub.tagged[-1] == ("Bridge/Date-time fixed", "a3")
+        client.close()
