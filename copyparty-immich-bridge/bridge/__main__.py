@@ -26,6 +26,7 @@ from bridge.manager import UserManager
 from bridge.router import Router
 from bridge.server import serve
 from bridge.upload_api import UploadRoutes
+from bridge.upload_problems import UploadProblems
 from bridge.upload_proxy import CopypartyIdentity, UploadProxy, UploadStore, parse_trusted, person_volume
 from bridge.upload_receipts import Receipts
 from bridge.settings import SettingsStore
@@ -343,7 +344,8 @@ def main() -> int:
         proxy.event = lambda level, msg: (mqtt.event(level, msg), mqtt.refresh())
         uploads = UploadRoutes(proxy, lambda: cfg.immich_url, lambda: cfg.verify_tls, parse_trusted(cfg.trusted_proxies),
                                manager.describe, api_key_of=api_key_of, status_of=upload_status,
-                               house_signin=lambda: cfg.house_signin, house_person=manager.house_person)
+                               house_signin=lambda: cfg.house_signin, house_person=manager.house_person,
+                               problems=UploadProblems(os.path.join(data_dir, "upload_problems.db")))
         log.info("browser uploads on: copyparty at %s, trusted proxies %s, %s", cfg.copyparty_url,
                  ", ".join(cfg.trusted_proxies) or "none",
                  "copyparty is told who each person is" if proxy.identity_active()

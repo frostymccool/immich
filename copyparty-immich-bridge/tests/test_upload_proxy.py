@@ -22,6 +22,7 @@ import requests
 
 from bridge import upload_proxy as up
 from bridge.upload_api import UploadRoutes
+from bridge.upload_problems import UploadProblems
 from bridge.upload_proxy import (UploadError, UploadProxy, UploadStore, chunk_id, clean_folder, clean_name, client_ip,
                                  parse_trusted, pinned_purl, up2k_chunksize)
 
@@ -446,7 +447,8 @@ def _site(proxy, cp, house=False):
               "bob": {"name": "Bob", "cp_logins": ["bob"], "iid": "user-b"}}
     house_people = {"alice@example.test": "alice", "bob@example.test": "bob"}  # allowed house accounts only
     routes = UploadRoutes(proxy, lambda: immich.url, lambda: True, parse_trusted("127.0.0.1" if house else "127.0.0.2"),
-                          lambda uid: people.get(uid), house_signin=lambda: house, house_person=house_people.get)
+                          lambda uid: people.get(uid), house_signin=lambda: house, house_person=house_people.get,
+                          problems=UploadProblems(":memory:"))
     from bridge.server import TokenCheck
 
     tokens = TokenCheck(lambda: immich.url)
@@ -1052,3 +1054,35 @@ def test_a_missing_key_file_pauses_and_never_falls_back_to_a_saved_password(svc)
     with pytest.raises(UploadError) as ex:
         hs(svc, b"abc")
     assert ex.value.kind == "guard" and not svc.http_log.sent
+
+
+# ------------------------------------------- what went wrong, for the nightly review ----------------------------------
+
+
+def test_problems_are_counted_by_kind_survive_a_restart_and_are_forgotten_in_time(tmp_path):
+    from bridge.upload_problems import KEEP_S
+
+    now = [1_800_000_000.0]
+    path = str(tmp_path / "p.db")
+    p = UploadProblems(path, clock=lambda: now[0])
+    for k in ["busy", "guard", "busy", "alice@example.test", "/w/a b", ""]:  # only plain code words are kept
+        p.note(k)
+    day = (now[0] - 86400, now[0] + 1)
+    assert p.counts(*day) == [("upload:busy", 2), ("upload:guard", 1)]
+    p = UploadProblems(path, clock=lambda: now[0])
+    assert p.counts(*day) == [("upload:busy", 2), ("upload:guard", 1)] and p.counts(0, day[0]) == []
+    now[0] += KEEP_S + 7200
+    p.note("busy")
+    assert p.counts(0, now[0] + 1) == [("upload:busy", 1)]
+    broken = UploadProblems(str(tmp_path / "no" / "such" / "p.db"))
+    broken.note("busy")  # never gets in the way
+    assert broken.counts(0, now[0]) == []
+
+
+def test_refusals_over_http_are_counted_without_names(site):
+    call(site, "POST", "/api/session", {"email": "alice@example.test", "password": "nope"})
+    _, a = call(site, "POST", "/api/session", {"email": "alice@example.test", "password": "pw-a"})
+    call(site, "POST", "/api/upload/login", {"password": "wrong"}, token=a["token"])
+    call(site, "GET", "/api/upload/ls?folder=", token=a["token"])
+    got = dict(site.routes.problems.counts(0, time.time() + 1))
+    assert got == {"upload:signin_auth": 1, "upload:auth": 1, "upload:needs_password": 1}

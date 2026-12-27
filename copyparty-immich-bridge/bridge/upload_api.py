@@ -79,7 +79,8 @@ class UploadRoutes:
     def __init__(self, proxy: UploadProxy | None, immich_url: Callable[[], str], verify_tls: Callable[[], bool],
                  trusted: list, describe: Callable[[str], dict | None], api_key_of: Callable[[str], str] | None = None,
                  planner: Planner | None = None, status_of: Callable[[str, str, int], dict] | None = None,
-                 house_signin: Callable[[], bool] = lambda: False, house_person: Callable[[str], str | None] | None = None):
+                 house_signin: Callable[[], bool] = lambda: False, house_person: Callable[[str], str | None] | None = None,
+                 problems=None):
         self.proxy = proxy
         self.status_of = status_of  # (uid, path inside the volume, size) -> {"stage", "detail", "immich_type"}
         self.api_key_of = api_key_of
@@ -89,6 +90,7 @@ class UploadRoutes:
         self.trusted = trusted
         self.describe = describe
         self.signin = SignInGuard()
+        self.problems = problems  # upload_problems.UploadProblems: refusals by kind, for the nightly review
         self._house_on = house_signin
         self.house_person = house_person  # signed-in house email -> bridge user, or None
 
@@ -114,14 +116,14 @@ class UploadRoutes:
         send a request here, but not with that header (it needs a CORS permission the bridge never gives)."""
         emails = h.headers.get_all("Remote-Email") or []
         if not from_proxy(h.client_address[0], self.trusted) or len(emails) != 1 or not emails[0].strip():
-            h._send_json(401, {"error": "Open this page on the bridge's https address, through the home sign-in.", "kind": "house"})
+            self._refuse(h, 401, {"error": "Open this page on the bridge's https address, through the home sign-in.", "kind": "house"})
             return None
         if h.headers.get("X-Upload-Page") != "1":
-            h._send_json(403, {"error": "only the upload page itself may do this", "kind": "house"})
+            self._refuse(h, 403, {"error": "only the upload page itself may do this", "kind": "house"})
             return None
         uid = self.house_person(emails[0].strip())
         if uid is None or self.describe(uid) is None:
-            h._send_json(403, {"error": "You are signed in, but this home account is not set up for uploads here (or is switched "
+            self._refuse(h, 403, {"error": "You are signed in, but this home account is not set up for uploads here (or is switched "
                                "off). Ask whoever runs the bridge.", "kind": "not_person"})
             return None
         return uid
@@ -146,7 +148,17 @@ class UploadRoutes:
             return None
         return target
 
+    def _note(self, kind: str) -> None:
+        if self.problems is not None:
+            self.problems.note(kind)
+
+    def _refuse(self, h, status: int, answer: dict) -> None:
+        """A sign-in that did not work (Immich password, or the sign-in proxy's word for who it is)."""
+        self._note("signin_" + str(answer.get("kind") or "other"))
+        h._send_json(status, answer)
+
     def _fail(self, h, ex: UploadError) -> None:
+        self._note(ex.kind)
         payload = ex.payload()
         unread = payload.pop("unread", False)
         if unread:
@@ -297,11 +309,11 @@ class UploadRoutes:
             return
         ip = self.ip_of(h)
         if not self._secure(h):
-            h._send_json(403, {"error": "sign in on the bridge's https address", "kind": "insecure"})
+            self._refuse(h, 403, {"error": "sign in on the bridge's https address", "kind": "insecure"})
             return
         wait = self.signin.wait(ip)
         if wait:
-            h._send_json(429, {"error": f"Too many wrong passwords. Try again in {wait // 60 + 1} min.", "kind": "guard",
+            self._refuse(h, 429, {"error": f"Too many wrong passwords. Try again in {wait // 60 + 1} min.", "kind": "guard",
                                "retry_after": wait})
             return
         body = h._read_json_body()
@@ -315,21 +327,21 @@ class UploadRoutes:
             resp = requests.post(self.immich_url().rstrip("/") + "/api/auth/login", timeout=15, verify=self.verify_tls(),
                                  json={"email": email.strip(), "password": password}, headers={"Accept": "application/json"})
         except requests.RequestException:
-            h._send_json(503, {"error": "Immich can't be reached right now", "kind": "unreachable"})
+            self._refuse(h, 503, {"error": "Immich can't be reached right now", "kind": "unreachable"})
             return
         if resp.status_code in (400, 401, 403):
             self.signin.failed(ip)
             time.sleep(0.4)
-            h._send_json(401, {"error": "Immich did not accept that email and password. Accounts that sign in "
+            self._refuse(h, 401, {"error": "Immich did not accept that email and password. Accounts that sign in "
                                "through another service (OAuth) have no password here.", "kind": "auth"})
             return
         if resp.status_code not in (200, 201):
-            h._send_json(502, {"error": f"Immich answered HTTP {resp.status_code}", "kind": "server"})
+            self._refuse(h, 502, {"error": f"Immich answered HTTP {resp.status_code}", "kind": "server"})
             return
         try:
             token = str(resp.json()["accessToken"])
         except (ValueError, KeyError, TypeError):
-            h._send_json(502, {"error": "Immich's sign-in answer could not be read", "kind": "server"})
+            self._refuse(h, 502, {"error": "Immich's sign-in answer could not be read", "kind": "server"})
             return
         # Who is it, as a bridge person? Same mapping as /status/me.
         got = h._immich_caller(token)

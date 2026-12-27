@@ -5,6 +5,11 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.15.1 - browser upload remembers what kinds of problems it met
+
+- Refused or stuck browser uploads and failed sign-ins are counted by kind and hour in `/data/upload_problems.db` (60
+  days), for the nightly routines review. Only fixed code words: no person, address, path or message.
+
 ## 0.15.0 - wrong camera times: more are found, and each correction is noted in Immich
 
 - **Note and tag.** Every picture whose date or time the bridge corrects gets the line `bridge: date/time fixed from
