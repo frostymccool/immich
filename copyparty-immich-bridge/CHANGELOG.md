@@ -5,6 +5,18 @@ Versions are shown in the page header, `GET /healthz`, the start-up log line and
 
 
 
+## 0.16.0 - a nightly review of what went wrong
+
+- Every night at 01:00 US Pacific the bridge counts the last day's failed imports, files still waiting for a time zone
+  or a place, shared links it could not read and its own warnings, grouped by kind (a fixed code word such as
+  `import:timeout`, never a file or person name). It calls no language model and starts nothing.
+- Each kind is on a list in `/data/routines.db` as **open** (no code recovers from it yet), **built** (a tested routine
+  now does; seen again, it is opened again) or **skip** (not worth a routine, with the reason).
+  `docker exec immich-bridge python -m bridge.routines list` shows it; `mark <kind> built|skip|open "<reason>"` decides.
+- The counts are published retained on `<root>/routines` (`open`, `built`, `reviewed_at`), listed on `/mqtt` and
+  `/llms.txt`. The first review runs a minute after the first start.
+- Browser-upload problems (0.15.1) are part of the same review, as `upload:<kind>`.
+
 ## 0.15.1 - browser upload remembers what kinds of problems it met
 
 - Refused or stuck browser uploads and failed sign-ins are counted by kind and hour in `/data/upload_problems.db` (60

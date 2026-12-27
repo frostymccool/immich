@@ -792,6 +792,13 @@ class AutoFix:
             log.info("auto-fix pass: %s", json.dumps(counts, sort_keys=True))
         return counts
 
+    def waiting_between(self, since: float, until: float) -> list[str]:
+        """Why each file looked at in that time is still waiting (the nightly review counts them by kind)."""
+        with self._lock:
+            rows = self._db.execute("SELECT reason FROM autofix WHERE status='review' AND applied_at IS NULL AND checked_at >= ? "
+                                    "AND checked_at < ?", (since, until)).fetchall()
+        return [r[0] or "" for r in rows]
+
     def status_of(self, asset_id: str) -> str | None:
         with self._lock:
             row = self._db.execute("SELECT status FROM autofix WHERE asset_id=?", (asset_id,)).fetchone()

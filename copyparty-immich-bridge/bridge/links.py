@@ -510,6 +510,16 @@ class LinkImports:
         threading.Thread(target=self.check, args=(jid,), name=f"link-check-{jid}", daemon=True).start()
         return j
 
+    def problems(self, since: float, until: float) -> list[tuple[str, int]]:
+        """For the nightly review: watched links that could not be read, and imports with failed downloads, as code words."""
+        with self._lock:
+            rows = self._db.execute("SELECT watch, link, failed, checked, created FROM jobs").fetchall()
+        kinds = [f"links:{link}" for watch, link, _, checked, _ in rows
+                 if watch and link in ("unreachable", "failing") and since <= (checked or 0) < until]
+        kinds += ["links:download_failed" for _, _, failed, checked, created in rows
+                  if (failed or 0) > 0 and since <= max(checked or 0, created or 0) < until]
+        return sorted((k, kinds.count(k)) for k in set(kinds))
+
     def summary(self) -> dict:
         """Counts for MQTT (no album names: the broker is open on the network)."""
         with self._lock:

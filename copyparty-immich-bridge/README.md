@@ -253,6 +253,13 @@ How files are grouped and dated (0.5.0):
 - **A geotagged shot next to an untagged one** (same camera and folder, at most 10 file numbers away) is the first
   suggestion for its place.
 
+**Nightly review.** At 01:00 US Pacific the bridge counts the last day's trouble by kind (failed imports, files
+still waiting for a time zone or place, shared links it could not read, its own warnings; the browser-upload part
+adds its own) and keeps a list in `/data/routines.db`: open (no code recovers from it yet), built (a tested routine
+does; seen again, it is opened again) or skip (not worth a routine, with the reason). It calls no language model,
+changes nothing in Immich or on the NAS, and publishes only the counts on `<root>/routines`. To read or decide:
+`docker exec immich-bridge python -m bridge.routines list` and `... mark <kind> built|skip|open "<reason>"`.
+
 **Automatic correction (`AUTO_FIX`).** When the queue is empty, files the bridge imported without a place are checked
 against the account's geotagged photos. A change needs a known true instant and agreeing photos within 30 minutes (two
 within 5 km of each other, or one within 10 minutes). Everything else is left alone and listed with its reason at

@@ -155,6 +155,9 @@ def envelope_lines(cfg: Config) -> str:
                   links{{..._count, last_check, next_check, last_found_at}}, uploads{{..._count, upload_bps, uploaded_bytes}}
   {root}/ai/profile  retained {{"schema_version","timestamp","calls":[],"budget_tokens":0}}: the bridge calls no language
                   model (look-alike matching uses Immich's local CLIP model), so there is no ai/usage topic
+  {root}/routines  retained {{"schema_version","timestamp","open","built","reviewed_at"}}: the nightly review (01:00 US
+                  Pacific, no language model) of what went wrong, by kind: kinds no code recovers from yet (open) and
+                  kinds a tested routine now handles (built). Counts only. Absent until the first review.
 """
 
 

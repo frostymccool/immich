@@ -21,6 +21,7 @@ from bridge.pressure import PRESSURE
 from bridge.house_users import HouseUsers
 from bridge.geofix import GeoFix, clip_embedder
 from bridge.immich import DEFAULT_EXTENSIONS, ImmichClient, ImmichError
+from bridge import routines as routines_mod
 from bridge.logbuffer import RingLogHandler
 from bridge.manager import UserManager
 from bridge.router import Router
@@ -172,6 +173,18 @@ def main() -> int:
 
     threading.Thread(target=stack_loop, name="raw-stacks", daemon=True).start()
 
+    # The nightly review (01:00 Pacific, no language model): what went wrong, by kind, and whether code handles it
+    routines = routines_mod.Routines(os.path.join(data_dir, "routines.db"))
+
+    def people_states() -> list:
+        return [r.state for r in manager.runtimes()] if hasattr(manager, "runtimes") else [state]
+
+    routines.add_source("imports", lambda a, b: routines_mod.tally(
+        routines_mod.import_kind(e) for st in people_states() for e in st.failed_between(a, b)))
+    routines.add_source("corrections", lambda a, b: routines_mod.tally(
+        routines_mod.autofix_kind(r) for r in (autofix.waiting_between(a, b) if cfg.auto_fix else [])))
+    routines.add_source("log", routines_mod.log_source(logs))
+
     # Back off while Immich or its server is overloaded; say so on MQTT and the page
     PRESSURE._ping = client.ping
     PRESSURE.start()
@@ -223,9 +236,13 @@ def main() -> int:
         envelope.use_zone(cfg.mqtt_envelope_tz)
         legacy = snapshot()
         b = PRESSURE.describe()
-        return {"state": envelope.state(__version__, int(legacy["state/queue"]), cfg.paused, b, state.counts(),
-                                        legacy.get("state/autofix"), legacy.get("state/links"), legacy.get("state/uploads")),
-                "ai/profile": envelope.ai_profile()}
+        out = {"state": envelope.state(__version__, int(legacy["state/queue"]), cfg.paused, b, state.counts(),
+                                       legacy.get("state/autofix"), legacy.get("state/links"), legacy.get("state/uploads")),
+               "ai/profile": envelope.ai_profile()}
+        counted = routines.payload(envelope.local_time)  # nothing until the first nightly review
+        if counted is not None:
+            out["routines"] = envelope.envelope(**counted)
+        return out
 
     mqtt_env = MqttPublisher(lambda: cfg.mqtt_url, envelope_snapshot, prefix=lambda: cfg.mqtt_envelope_root + "/" if cfg.mqtt_envelope_root else "",
                              online=lambda: (envelope.use_zone(cfg.mqtt_envelope_tz), ("online", envelope.online(True)))[1], will=lambda: ("online", envelope.online(False)), tag="-env",
@@ -350,6 +367,12 @@ def main() -> int:
                  ", ".join(cfg.trusted_proxies) or "none",
                  "copyparty is told who each person is" if proxy.identity_active()
                  else "each person's own copyparty login")
+    routines.add_source("links", links.problems)
+    upload_problems = getattr(uploads, "problems", None)  # the browser-upload part's own record; None when uploads are off
+    # it counts per clock hour, so it is asked in whole hours; the hour still running is counted the next night
+    routines.add_source("uploads", (lambda a, b: upload_problems.counts(a // 3600 * 3600, b // 3600 * 3600))
+                        if upload_problems is not None else None)
+    threading.Thread(target=routines.run, args=(stop_event, lambda: mqtt_env.refresh()), name="nightly-review", daemon=True).start()
     httpd = serve(cfg, state, worker, settings, logs, scan_now=wake_sweep.set, manager=manager, geofix=geofix, links=links,
                   uploads=uploads)
 
@@ -370,6 +393,7 @@ def main() -> int:
     manager.close_all()
     router.close()
     autofix.close()
+    routines.close()
     stacker.close()
     geofix.close()
     state.close()

@@ -31,6 +31,7 @@ LEGACY = [
 ]
 
 CHANGELOG = [
+    ("2026-12-27", "<root>/routines: counts from the nightly review (kinds of trouble still open, kinds code now handles)."),
     ("2026-12-21", "<root>/ai/profile: declares that the bridge calls no language model (calls: [])."),
     ("2026-12-18", "Envelope topics live. Legacy ImmichBridge/ tree: switched off as soon as nothing reads it (setting "
                    "mqtt_legacy), and its retained messages are cleared then, so nothing stale stays on the broker."),
@@ -55,6 +56,10 @@ def rows(root: str) -> list[dict]:
              "retained": True, "ttl": "5 min (refreshed every 60 s)", "legacy": False},
             {"topic": f"{root}/ai/profile", "desc": "LLM calls this service makes: none (calls is empty, so there is no ai/usage topic)",
              "example": envelope.ai_profile(), "retained": True, "ttl": "5 min (refreshed every 60 s)", "legacy": False},
+            {"topic": f"{root}/routines", "desc": "nightly review (01:00 US Pacific, no language model): kinds of trouble no code "
+                                                  "recovers from yet (open) and kinds a tested routine handles (built); counts only",
+             "example": envelope.envelope(open=3, built=1, reviewed_at="2026-12-28T01:00:00-08:00"), "retained": True,
+             "ttl": "1 day (refreshed every 60 s; changes after each review)", "legacy": False},
         ]
     out += [{"topic": "ImmichBridge/" + t, "desc": d, "example": ex, "retained": True, "ttl": "5 min (refreshed every 60 s)",
              "legacy": True} for t, d, ex in LEGACY]

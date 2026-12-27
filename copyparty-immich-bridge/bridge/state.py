@@ -224,6 +224,13 @@ class StateStore:
             ).fetchall()
         return [(p, a) for p, a in rows]
 
+    def failed_between(self, since: float, until: float) -> list[str]:
+        """The stored error of every file whose last try failed in that time and has not succeeded since."""
+        with self._lock:
+            rows = self._db.execute("SELECT error FROM files WHERE status='failed' AND updated_at >= ? AND updated_at < ?",
+                                    (since, until)).fetchall()
+        return [r[0] or "" for r in rows]
+
     def paths_of(self, asset_id: str) -> list[str]:
         """Every path this Immich asset has been seen at, newest first."""
         with self._lock:
